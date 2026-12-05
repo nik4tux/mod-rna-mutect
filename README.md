@@ -1,5 +1,7 @@
 # Modified RNA-MuTect Pipeline
 
+Mod-RNA-MuTect is a modular fork of [modern-rna-mutect](https://github.com/seq2c/modern-rna-mutect) that automates paired-end RNA-seq processing from FASTQ through variant annotation, including STAR index selection, optional UMI detection, and duplicate handling. It retains tumor-only and matched-normal Mutect2 calling with optional targeted HISAT2 realignment, and adds preparation of matched-normal WES data, pre/post-treatment comparisons across coding regions callable in both samples, and extended Ensembl VEP annotation. Expanded per-stage logging and output checks help pinpoint failed operations and missing result files. The fork was tested on real and synthetic data. In targeted comparisons on real data, the initial and final VCF records matched the upstream results in both tumor-only RNA-seq and tumor-RNA/matched-normal-WES runs. The fork includes patches to the GRCh38 GENCODE annotation used by Funcotator to work around a crash when annotating certain deletions that overlap a 5′ UTR. [GATK issue #6345](https://github.com/broadinstitute/gatk/issues/6345)
+
 Stage 0 checks the shared data and software once per dataset, selects a STAR index and optionally detects UMIs.
 
 Stage 1 prepares paired-end RNA BAMs.
