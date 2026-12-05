@@ -54,9 +54,10 @@ wget https://hgdownload.cse.ucsc.edu/goldenpath/hg38/bigZips/genes/hg38.ensGene.
 ```
 
 If downloading via ssl (https) fails due to a certificate error, use the unencrypted version and verify the checksums:
-
-| 796ce881f78fc061bda76140c70b9ec6 | hg38.ensGene.gtf.gz |
-| efb4edf237dd3594e94610ed803c8a44 | hg38.fa.gz |
+```text
+796ce881f78fc061bda76140c70b9ec6 hg38.ensGene.gtf.gz
+efb4edf237dd3594e94610ed803c8a44 hg38.fa.gz
+```
 
 ```bash
 cd /path/to/reference
