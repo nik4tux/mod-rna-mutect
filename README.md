@@ -1,6 +1,13 @@
 # Modified RNA-MuTect Pipeline
 
-Stage 0 checks the shared data and software once per dataset, selects a STAR index and optionally detects UMIs. Stage 1 prepares paired-end RNA BAMs. Stage 2 runs tumor-only Mutect2. Stage 3 performs matched-normal Mutect2 for a test/normal pair. Both calling stages support optional targeted HISAT2 realignment. [modern-rna-mutect](https://github.com/seq2c/modern-rna-mutect) · [RNA-MuTect](https://github.com/broadinstitute/RNA_MUTECT_1.0-1) · [Yizhak et al. (2019)](https://www.science.org/doi/10.1126/science.aaw0726)
+Stage 0 checks the shared data and software once per dataset, selects a STAR index and optionally detects UMIs.
+Stage 1 prepares paired-end RNA BAMs.
+Stage 2 runs tumor-only Mutect2.
+Stage 3 performs matched-normal Mutect2 for a test/normal pair. Both calling stages support optional targeted HISAT2 realignment.
+
+[modern-rna-mutect](https://github.com/seq2c/modern-rna-mutect)
+[RNA-MuTect](https://github.com/broadinstitute/RNA_MUTECT_1.0-1)
+[Yizhak et al. (2019)](https://www.science.org/doi/10.1126/science.aaw0726)
 
 ## Analysis scenarios
 
@@ -43,8 +50,8 @@ wget https://hgdownload.cse.ucsc.edu/goldenpath/hg38/bigZips/genes/hg38.ensGene.
 
 If downloading via ssl (https) fails due to a certificate error, use the unencrypted version and verify the checksums:
 
-796ce881f78fc061bda76140c70b9ec6  hg38.ensGene.gtf.gz
-efb4edf237dd3594e94610ed803c8a44  hg38.fa.gz
+796ce881f78fc061bda76140c70b9ec6 | hg38.ensGene.gtf.gz
+efb4edf237dd3594e94610ed803c8a44 | hg38.fa.gz
 
 ```bash
 cd /path/to/reference
