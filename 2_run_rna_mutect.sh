@@ -9,22 +9,21 @@ source "$script_dir/variant_calling.sh"
 
 usage() {
     cat <<'USAGE'
-Usage: 2_run_rna_mutect.sh [--env FILE] [--threads N] [--realign] [--filter] SAMPLE_ID
+Usage: 2_run_rna_mutect.sh [--env FILE] [--threads N] [--filter] SAMPLE_ID
 
 Call tumor-only variants using the BAMs from dir_work/SAMPLE_ID/stage1 after stage 1 completes.
---realign enables targeted HISAT2 realignment and a second Mutect2 call.
+Set stage2_hisat2_realign=YES in the env file to enable targeted HISAT2 realignment
+and a second Mutect2 call.
 --filter also writes filtered.vcf.gz using FilterMutectCalls.
 USAGE
 }
 
 env_file="$script_dir/rna-mutect.env"
 sample="" threads_override=""
-realign=false
 filter=false
 while (($#)); do
     case "$1" in
         -h|-H|--help) usage; exit 0 ;;
-        --realign) realign=true ;;
         --filter) filter=true ;;
         --env|-t|--threads)
             case "${2-}" in
@@ -50,6 +49,9 @@ while (($#)); do
 done
 
 load_sample_directory "$env_file" "$sample"
+realign=${stage2_hisat2_realign-NO}
+require_yes_no stage2_hisat2_realign "$realign"
+require_yes_no SAM2FASTQ_check_unbalanced_pairs "${SAM2FASTQ_check_unbalanced_pairs-NO}"
 load_stage1_outputs
 threads=${threads_override:-${THREADS:-}}
 [[ -n "$threads" ]] || cli_error 'Set THREADS in the dataset settings or pass --threads N.'

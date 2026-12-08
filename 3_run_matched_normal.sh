@@ -9,21 +9,21 @@ source "$script_dir/variant_calling.sh"
 
 usage() {
     cat <<'USAGE'
-Usage: 3_run_matched_normal.sh [--env FILE] [--threads N] [--realign]
+Usage: 3_run_matched_normal.sh [--env FILE] [--threads N]
        --normal-bam BAM --normal-sample-name NAME TEST_SAMPLE_ID
 
 Stage 3 uses the test sample's stage 1 BAMs and an indexed matched-normal BAM.
 Use the exact normal sample SM name from the BAM header.
+Set stage3_hisat2_realign=YES in the env file to enable targeted HISAT2 realignment
+and a second Mutect2 call.
 USAGE
 }
 
 env_file="$script_dir/rna-mutect.env"
 sample="" threads_override="" normal_bam="" normal_sample=""
-realign=false
 while (($#)); do
     case "$1" in
         -h|--help) usage; exit 0 ;;
-        --realign) realign=true ;;
         --env|--threads|--normal-bam|--normal-sample-name)
             require_option_value "$1" "${2-}"
             case "$1" in
@@ -54,6 +54,9 @@ done
 require_cli_input_file --normal-bam "$normal_bam"
 
 load_sample_directory "$env_file" "$sample" TEST_SAMPLE_ID
+realign=${stage3_hisat2_realign-NO}
+require_yes_no stage3_hisat2_realign "$realign"
+require_yes_no SAM2FASTQ_check_unbalanced_pairs "${SAM2FASTQ_check_unbalanced_pairs-NO}"
 load_stage1_outputs
 threads=${threads_override:-${THREADS:-}}
 [[ -n "$threads" ]] || cli_error 'Set THREADS in the dataset settings or pass --threads N.'

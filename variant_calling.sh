@@ -38,6 +38,40 @@ call_mutect() {
     check_mutect_output "$vcf"
 }
 
+count_unbalanced_pairs() {
+    # Match SamToFastq's default filters and pair records by read name.
+    # Keep unmapped mates and count the names still pending at end of input.
+    samtools view -f PAIRED -F SECONDARY,QCFAIL,SUPPLEMENTARY -- "$1" |
+        awk -F '\t' '
+            {
+                name = "q:" $1
+                if (name in pending) delete pending[name]
+                else pending[name] = 1
+            }
+            END {
+                for (name in pending) missing++
+                print missing + 0
+            }
+        '
+}
+
+convert_realign_pairs_to_fastq() {
+    local role=$1 sample=$2 bam=$3 r1=$4 r2=$5 missing
+    local -a validation=()
+    if [[ "${SAM2FASTQ_check_unbalanced_pairs-NO}" == YES ]]; then
+        begin_step "Check $role read pairs before FASTQ conversion"
+        missing=$(count_unbalanced_pairs "$bam") || fail "Cannot check read pairs for $role sample $sample"
+        if ((missing > 0)); then
+            log "WARNING: $role sample $sample has $missing paired reads without mates. SamToFastq will use LENIENT and omit these reads."
+            validation=(--VALIDATION_STRINGENCY LENIENT)
+        fi
+    fi
+
+    begin_step "Convert the selected $role pairs to FASTQ"
+    run_gatk SamToFastq -I "$bam" -F "$r1" -F2 "$r2" "${validation[@]}"
+    require_files "$r1" "$r2"
+}
+
 realign_reads() {
     local role=$1 input_bam=$2 sample=$3
     local prefix="$realign_dir/$role"
@@ -57,9 +91,7 @@ realign_reads() {
         -b -o "$filtered_bam" "$input_bam"
     check_bam "$filtered_bam"
 
-    begin_step "Convert the selected $role pairs to FASTQ"
-    run_gatk SamToFastq -I "$filtered_bam" -F "$r1" -F2 "$r2"
-    require_files "$r1" "$r2"
+    convert_realign_pairs_to_fastq "$role" "$sample" "$filtered_bam" "$r1" "$r2"
 
     begin_step "Realign the selected $role pairs with HISAT2 and sort the BAM"
     # The HISAT2 wrapper invokes a shell internally. Give it simple relative
@@ -83,14 +115,15 @@ run_variant_workflow() {
     # Give both branches the same final output names. Only realignment needs a
     # separate discovery VCF, annotation resources and the original RNA fragments.
     local final_vcf="$output_dir/final.vcf.gz"
-    if [[ "$realign" == false ]]; then
+    log "Targeted HISAT2 realignment: $realign"
+    if [[ "$realign" == NO ]]; then
         begin_step "Call final variants with Mutect2"
         call_mutect "$split_bam" "$normal_bam" "$normal_sample" "$final_vcf"
         return
     fi
 
     [[ -n "$FUNCOTATOR_SOURCES" && -n "$HISAT2_INDEX" ]] ||
-        fail "Stage 0 must be configured with FUNCOTATOR_SOURCES and HISAT2_INDEX for --realign"
+        fail "Targeted HISAT2 realignment requires FUNCOTATOR_SOURCES and HISAT2_INDEX in the dataset settings from Stage 0"
 
     begin_step "Discover candidate variants with Mutect2"
     local initial_vcf="$output_dir/initial.vcf.gz"

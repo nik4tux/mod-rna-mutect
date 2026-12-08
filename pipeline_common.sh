@@ -22,6 +22,11 @@ require_cli_threads() {
         cli_error 'Invalid value %q for %s. Expected a positive integer.' "$2" "$1"
 }
 
+require_yes_no() {
+    [[ "$2" == YES || "$2" == NO ]] ||
+        cli_error 'Invalid value %q for %s. Expected YES or NO.' "$2" "$1"
+}
+
 require_cli_id() {
     [[ -n "$2" ]] || cli_error 'Missing %s.' "$1"
     [[ "$2" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
@@ -223,6 +228,14 @@ check_environment() {
     [[ "$threads" =~ ^[1-9][0-9]*$ ]] || fail "THREADS must be a positive integer"
     [[ "$dedup_mode" =~ ^(auto|mark|umi)$ ]] || fail "DEDUP_MODE must be auto, mark or umi"
     [[ "$umi_mode" =~ ^(off|full|fast)$ ]] || fail "UMI_MODE must be off, full or fast"
+    require_yes_no stage2_hisat2_realign "${stage2_hisat2_realign-NO}"
+    require_yes_no stage3_hisat2_realign "${stage3_hisat2_realign-NO}"
+    require_yes_no SAM2FASTQ_check_unbalanced_pairs "${SAM2FASTQ_check_unbalanced_pairs-NO}"
+    if [[ "${stage2_hisat2_realign-NO}" == YES || "${stage3_hisat2_realign-NO}" == YES ]]; then
+        for name in FUNCOTATOR_SOURCES HISAT2_INDEX; do
+            [[ -n "${!name:-}" ]] || fail "Set $name to enable targeted HISAT2 realignment"
+        done
+    fi
     if [[ "$umi_mode" == off && "$dedup_mode" == umi ]]; then
         fail "DEDUP_MODE=umi requires UMI_MODE=fast or full"
     fi

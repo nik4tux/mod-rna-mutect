@@ -10,6 +10,10 @@ Stage 2 runs tumor-only Mutect2.
 
 Stage 3 performs matched-normal Mutect2 for a test/normal pair. Both calling stages support optional targeted HISAT2 realignment.
 
+Stage 4 compares a patient's tumor RNA-seq before and after treatment. It reports coding SNV candidates per megabase across the same adequately covered regions in both biopsies. [Stage 4 details](#stage-4--compare-tumor-rna-before-and-after-treatment)
+
+Stage 5 annotates the paired SNVs with Ensembl VEP and summarizes nonsynonymous candidates by sample, gene, and transcript. [Stage 5 details](#stage-5--annotate-prepost-snvs-with-vep)
+
 [modern-rna-mutect](https://github.com/seq2c/modern-rna-mutect)
 
 [RNA-MuTect](https://github.com/broadinstitute/RNA_MUTECT_1.0-1)
@@ -122,7 +126,7 @@ conda activate mutect
 
 The checker and Stage 0 use the same checks for configured data paths, runtime options and software versions. The checker prints the version report and can run before dataset directories are set. It does not create output directories or build indexes. Stage 0 additionally validates representative FASTQs, measures read length and builds the matching STAR index when needed.
 
-Set `STAR_INDEX_PREFIX` to the part of the index path before the read length. For example, `/ref/STAR_index_` selects `/ref/STAR_index_150` for 150-base reads. Specify the reference FASTA and its adjacent `.fai` and `.dict`, and the indexed `PON_VCF` and `GERMLINE_VCF`. `REFERENCE_GTF` is required when building a STAR index. Set `FUNCOTATOR_SOURCES` and `HISAT2_INDEX` to enable `--realign`. Leave unused optional resources empty.
+Set `STAR_INDEX_PREFIX` to the part of the index path before the read length. For example, `/ref/STAR_index_` selects `/ref/STAR_index_150` for 150-base reads. Specify the reference FASTA and its adjacent `.fai` and `.dict`, and the indexed `PON_VCF` and `GERMLINE_VCF`. `REFERENCE_GTF` is required when building a STAR index. Targeted HISAT2 realignment requires `FUNCOTATOR_SOURCES` and `HISAT2_INDEX`. Leave unused optional resources empty.
 
 The optional `ensembl_vep` command can invoke a separate Conda environment, for example `conda run --name vep vep`. Stage 0 invokes the configured command with `--help` to check it and record its release in `versions.txt`. Stage 5 uses it to annotate Stage 4 SNVs. [Ensembl VEP options](https://static.ensembl.org/info/docs/tools/vep/script/vep_options.html)
 
@@ -152,11 +156,11 @@ For every sample, pass its ID and both gzip FASTQ filenames relative to `dir_in`
 
 ### Stage 2 · Call tumor-only variants
 
-Stage 2 calls tumor-only variants. It takes the same sample ID, reads the BAMs from the sample's `stage1/` directory, and uses the shared `dir_work/pipeline.env`. To enable realignment, use `./2_run_rna_mutect.sh --env rna-mutect.env --realign SAMPLE01`. Add `--filter` to write a separate `filtered.vcf.gz` with its index and filtering statistics.
+Stage 2 calls tumor-only variants. It takes the same sample ID, reads the BAMs from the sample's `stage1/` directory, and uses the shared `dir_work/pipeline.env`. Set `stage2_hisat2_realign=YES` in `rna-mutect.env` to realign tumor reads at candidate sites and run Mutect2 again. The default is `NO`. Add `--filter` to write a separate `filtered.vcf.gz` with its index and filtering statistics.
 
 ### Stage 3 · Call variants with a matched normal
 
-Supply the test sample's ID from stage 1 and an indexed normal BAM on the same reference. `--normal-sample-name` is the exact `SM` in the normal BAM's read group. With `--realign`, use a normal BAM with intact reads for FASTQ recovery.
+Supply the test sample's ID from stage 1 and an indexed normal BAM on the same reference. `--normal-sample-name` is the exact `SM` in the normal BAM's read group. Set `stage3_hisat2_realign=YES` in `rna-mutect.env` to realign tumor and normal reads at candidate sites and run Mutect2 again. The default is `NO`. When realignment is enabled, use a normal BAM with intact reads for FASTQ recovery.
 
 ```bash
 ./3_run_matched_normal.sh --env rna-mutect.env \
@@ -182,11 +186,28 @@ Set `WES_DIR_IN` to the directory containing the normal DNA FASTQs, or leave it 
     NORMAL normal_R1.fastq.gz normal_R2.fastq.gz
 ```
 
-The utility sorts alignments by coordinate, removes DNA duplicates, and writes `dir_work/NORMAL/wes/NORMAL.wes.bam` with its index, duplicate metrics, and a log. Use that BAM with `--normal-bam` and pass `--normal-sample-name NORMAL` to stage 3. During `--realign`, stage 3 excludes flagged duplicates in both inputs before FASTQ conversion, including in older normal BAMs. For optional base-quality recalibration, configure one or more indexed known-sites VCFs in the Bash array `WES_KNOWN_SITES` and use `--bqsr`. The WES utility aligns to the full reference. When interpreting stage 3 calls, use the capture targets and measured normal DNA coverage to identify positions with adequate matched-normal evidence.
+The utility sorts alignments by coordinate, removes DNA duplicates, and writes `dir_work/NORMAL/wes/NORMAL.wes.bam` with its index, duplicate metrics, and a log. Use that BAM with `--normal-bam` and pass `--normal-sample-name NORMAL` to stage 3. During realignment, stage 3 excludes flagged duplicates in both inputs before FASTQ conversion, including in older normal BAMs. For optional base-quality recalibration, configure one or more indexed known-sites VCFs in the Bash array `WES_KNOWN_SITES` and use `--bqsr`. The WES utility aligns to the full reference. When interpreting stage 3 calls, use the capture targets and measured normal DNA coverage to identify positions with adequate matched-normal evidence.
+
+### When to use targeted HISAT2 realignment
+
+Enable realignment to reproduce the original workflow or to check candidates whose support may depend on alignment, such as indels near splice junctions. After the first Mutect2 call, HISAT2 realigns read pairs that overlap candidate sites. A second Mutect2 call re-evaluates the candidate intervals. Stage 2 realigns tumor reads. Stage 3 realigns tumor and matched-normal reads. Start with the default `NO` for exploratory calling, and use `FilterMutectCalls` before interpreting either call set. [Original modern-rna-mutect workflow](https://github.com/seq2c/modern-rna-mutect)
+
+`SAM2FASTQ_check_unbalanced_pairs=YES` checks each selected BAM for reads with missing mates before `SamToFastq`. If any are found, the stage logs the sample and number of affected reads, then uses `LENIENT` for that conversion. Picard omits those reads from the paired FASTQs. With `NO`, `SamToFastq` runs with its default validation and the precheck is skipped.
+
+#### Test results
+
+- Both `YES` and `NO` completed in Stages 2 and 3 on real BAMs in a targeted chr17 test. In a separate Stage 3 comparison on GRCh38 `chr17:7,000,000–9,500,000`, the fork and the original produced identical VCF records for tumor RNA and matched-normal WGS, with 393 records before and 55 after realignment.
+- In a broader chr17 comparison of HCC1395 tumor RNA and HCC1395BL normal WGS, 358,360 bases within SEQC2 high-confidence regions had at least 20× depth in both samples (MAPQ ≥30, base quality ≥20). Both modes recovered the two benchmark SNVs. Realignment reduced `PASS` alleles absent from the benchmark from 82 to 35, driven by a reduction in unmatched indels from 58 to 4. Unmatched SNVs increased from 24 to 30. The evaluated regions contained zero benchmark indels, so indel sensitivity remains unmeasured. The test used `LENIENT` for the normal BAM conversion after Picard reported three reads without mates. [SEQC2 benchmark](https://pmc.ncbi.nlm.nih.gov/articles/PMC8532138/)
 
 ### Stage 4 · Compare tumor RNA before and after treatment
 
-Run Stage 1 and Stage 2 for each biopsy. Stage 4 accepts existing BAMs and raw VCFs and uses `bcftools` from the active environment. Set `CDS_BED` to a coding-region BED on the same reference. The pair table is tab-separated, with a header `sample_id`, `person_id`, `status` and exactly one `PRE` and one `POST` row per selected patient.
+Run Stage 1 and tumor-only Stage 2 for each biopsy. Stage 4 uses the indexed pre-split BAMs and the Stage 2 VCFs with their Mutect2 statistics. Set `CDS_BED` to a merged coding-region BED on the same reference and make `bcftools` available in the active environment. The tab-separated pair table associates each patient with exactly one `PRE` and one `POST` sample.
+
+```tsv
+sample_id	person_id	status
+SAMPLE_PRE	PATIENT01	PRE
+SAMPLE_POST	PATIENT01	POST
+```
 
 ```bash
 ./4_run_tumor_paired.sh --env rna-mutect.env --pairs pairs.tsv --person-id PATIENT01
@@ -194,15 +215,15 @@ Run Stage 1 and Stage 2 for each biopsy. Stage 4 accepts existing BAMs and raw V
 
 Omit `--person-id` to analyze all complete pairs in the table. Results are under `dir_work/stage4/selected/PATIENT01/` for a single patient or `dir_work/stage4/cohort/` for the cohort. Each run contains `paired_summary.tsv` and the per-patient results under `pairs/`.
 
-- Stage 4 reuses Stage 2 filtered calls when available and otherwise runs FilterMutectCalls from the raw VCF and its matching `.stats`. For a Stage 2 run with `--realign`, it filters the discovery VCF so that sample-specific HISAT2 intervals do not determine which sites can be compared.
-- For each pair, Stage 4 writes PRE, POST, and shared callable CDS BEDs from the pre-split BAMs. The thresholds are `CALLABLE_DP`, `MIN_MAPQ`, and `MIN_BASEQ`. Set `RNA_EDITING_BED` to an optional catalog of known RNA-editing positions in BED format on the same reference, for example from [REDIportal](https://rediportal.cloud.ba.infn.it/atlas/download.html). Stage 4 removes these positions from both the candidate set and the callable territory for both samples. Stages 1 and 2 do not generate or apply the mask.
-- `paired_variants.tsv` records PASS status, coverage eligibility, and read support in both samples. Pileup reports exact anchor support for SNVs and simple indels. Indels shifted within repeats and complex alleles can require local review. A one-sided PASS call describes detection in the two samples and does not establish acquisition or loss of the mutation.
+- Stage 4 reuses Stage 2 filtered calls when available and otherwise runs FilterMutectCalls from the raw VCF and its matching `.stats`. When Stage 2 realigned reads, Stage 4 filters the discovery VCF so that sample-specific HISAT2 intervals do not determine which sites can be compared.
+- For each pair, Stage 4 writes PRE, POST, and shared callable CDS BEDs from the pre-split BAMs. `CALLABLE_DP` is the minimum depth in each sample at a coding position. `MIN_MAPQ` and `MIN_BASEQ` set the minimum mapping and base qualities for coverage and allele support. Stage 5 and the paired mode of Stage 6 use the resulting Stage 4 reports. Set `RNA_EDITING_BED` to an optional catalog of known RNA-editing positions in BED format on the same reference. Masking starts in Stage 4, which removes these positions from the candidate set and callable territory of both samples. [REDIportal](https://rediportal.cloud.ba.infn.it/atlas/download.html)
+- `paired_variants.tsv` contains the union of coding candidates passing filters in either sample, with PASS flags, coverage eligibility, depth, alternate-read count, and allele fraction in both samples. Use `PASS_PRE_ONLY`, `PASS_POST_ONLY`, and `PASS_BOTH` to compare detection within shared callable territory. `NOT_SHARED_CALLABLE` marks candidates outside that territory. Pileup reports exact anchor support for SNVs and simple indels. Indels shifted within repeats and complex alleles can require local review. A one-sided PASS call describes detection in the two samples and does not establish acquisition or loss of the mutation.
 - `paired_summary.tsv` reports coding SNV candidate density in each biopsy and its POST-minus-PRE difference using the same callable denominator. Density is `NA` if the shared territory is empty. These are RNA-derived tumor-only candidates. Clinical response and the tumor-cell fraction require separate measurements.
 
 To build the optional mask from a REDIportal export, use the same FASTA and coding BED as Stage 4:
 
 ```bash
-./prepare_rna_editing_bed.py /path/to/REDIportal_mask_hg38_v3.txt \
+./tools/prepare_rna_editing_bed.py /path/to/REDIportal_mask_hg38_v3.txt \
     --reference /path/to/hg38.fa \
     --cds-bed /path/to/coding_regions.bed \
     --output /path/to/REDIportal_mask_hg38_v3.cds.bed.gz
@@ -212,13 +233,23 @@ The converter excludes sites whose reported reference base disagrees with the FA
 
 ### Stage 5 · Annotate PRE/POST SNVs with VEP
 
+Stage 5 takes the Stage 4 `paired_summary.tsv` and each selected patient's `paired_variants.tsv`. It annotates each distinct SNV allele once with VEP and joins the transcript consequences back to the PRE/POST evidence. The paired summary counts only candidates that pass filters in the sample being counted and fall in the shared callable territory.
+
 Stage 5 uses `VEP_GTF` when set. Use a coordinate-sorted, bgzip-compressed GTF with a tabix `.tbi` index and prefer the GENCODE release corresponding to `CDS_BED`. With an empty `VEP_GTF`, Stage 5 uses `VEP_CACHE_DIR`, with a cache compatible with the installed VEP release and `VEP_ASSEMBLY`. Both modes use the pipeline's indexed FASTA.
 
 ```bash
 ./5_run_rna_vep.sh --env rna-mutect.env --person-id PATIENT01
 ```
 
-Omit `--person-id` for the Stage 4 cohort. Use `--stage4-dir DIR` to select an existing Stage 4 result directory in another working root. Stage 5 writes `vep_annotations.tsv`, `paired_nonsynonymous_summary.tsv`, and per-patient `annotated_snvs.tsv`, `transcript_consequences.tsv`, and `gene_summary.tsv` under `dir_work/stage5/`.
+Omit `--person-id` for the Stage 4 cohort. Use `--stage4-dir DIR` to select an existing Stage 4 result directory in another working root. Results go under `dir_work/stage5/selected/PATIENT01/` or `dir_work/stage5/cohort/`.
+
+| Output | Contents |
+| --- | --- |
+| `paired_nonsynonymous_summary.tsv` | PRE and POST counts and densities per shared callable megabase, plus the POST-minus-PRE difference. |
+| `vep_annotations.tsv` | Raw VEP annotations for the distinct input SNVs. |
+| `pairs/PATIENT01/annotated_snvs.tsv` | One row per candidate allele with paired read evidence and flags for protein-coding and nonsynonymous annotations. |
+| `pairs/PATIENT01/transcript_consequences.tsv` | VEP consequence rows with transcript identifiers and paired read evidence. |
+| `pairs/PATIENT01/gene_summary.tsv` | Per-gene counts of nonsynonymous candidate alleles in PRE, POST, and both. |
 
 A candidate counts as nonsynonymous if VEP reports a missense, stop-gain, stop-loss, start-loss, or protein-altering consequence in at least one protein-coding transcript. Stage 5 counts each qualifying SNV once per sample in the paired summary and once per affected gene in the gene table. It reuses the shared callable coding territory from Stage 4 and reports candidates without a protein-coding transcript annotation separately. The transcript table retains Stage 4 PASS flags and read support for both time points. A VEP consequence describes predicted molecular impact. Clinical significance depends on evidence for the specific variant, tumor type, and treatment.
 
