@@ -30,9 +30,9 @@ Stage 5 annotates the paired SNVs with Ensembl VEP and summarizes nonsynonymous 
 
 ## Tools
 
-- Activate the `mutect` Conda environment on this host before running the pipeline. It already provides `bcftools`, which Stage 4 and the tumor-only and matched-normal modes of Stage 6 use.
+- All stages use Common conda environment `mutect`. See instruction how to setup this environment below. Activate the `mutect` Conda environment on this host before running the pipeline. It already provides `bcftools`, which Stage 4 and the tumor-only and matched-normal modes of Stage 6 use.
 - Use Bash on Linux with Python 3, GNU coreutils, GNU gzip, flock, STAR, Java, GATK4 and samtools available on `PATH`. Run the core pipeline in the same software environment.
-- Stage 0 uses the `umi-detect` Python package [umi-detect](https://github.com/nik4tux/umi-detect)  and its configuration template. Full diagnosis requires `pysam`. The UMI branch uses umi-tools-rs for extraction and deduplication. [umi-tools-rs](https://github.com/vertti/umi-tools-rs)
+- Stage 0 uses the [umi-detect](https://github.com/nik4tux/umi-detect) Python package and its configuration template. Full diagnosis requires package `pysam`. The UMI branch uses umi-tools-rs for extraction and deduplication. [umi-tools-rs](https://github.com/vertti/umi-tools-rs)
 - Optional realignment uses HISAT2 and Funcotator, which is part of GATK4.
 
 ## Reference preparation
