@@ -18,7 +18,7 @@ DNA = frozenset("ACGT")
 EXCLUDED = "UNMAP,SECONDARY,QCFAIL,DUP,SUPPLEMENTARY"
 
 
-def list_pairs(filename, selected):
+def read_pairs(filename, selected):
     pairs = {}
     seen_samples = set()
     with open(filename, newline="", encoding="utf-8-sig") as handle:
@@ -47,7 +47,11 @@ def list_pairs(filename, selected):
     incomplete = [person for person, pair in pairs.items() if len(pair) != 2]
     if incomplete:
         raise ValueError(f"Expected exactly one PRE and one POST for: {', '.join(incomplete)}")
-    for person, pair in pairs.items():
+    return pairs
+
+
+def list_pairs(filename, selected):
+    for person, pair in read_pairs(filename, selected).items():
         print(person, pair["PRE"], pair["POST"], sep="\t")
 
 

@@ -32,7 +32,7 @@ Stage 5 annotates the paired SNVs with Ensembl VEP and summarizes nonsynonymous 
 
 - Activate the `mutect` Conda environment on this host before running the pipeline. It already provides `bcftools`, which Stage 4 and the tumor-only and matched-normal modes of Stage 6 use.
 - Use Bash on Linux with Python 3, GNU coreutils, GNU gzip, flock, STAR, Java, GATK4 and samtools available on `PATH`. Run the core pipeline in the same software environment.
-- Stage 0 uses the local `umi-detect` Python script and its configuration template. Full diagnosis requires `pysam`. The UMI branch uses umi-tools-rs for extraction and deduplication. [umi-tools-rs](https://github.com/vertti/umi-tools-rs)
+- Stage 0 uses the `umi-detect` Python package [umi-detect](https://github.com/nik4tux/umi-detect)  and its configuration template. Full diagnosis requires `pysam`. The UMI branch uses umi-tools-rs for extraction and deduplication. [umi-tools-rs](https://github.com/vertti/umi-tools-rs)
 - Optional realignment uses HISAT2 and Funcotator, which is part of GATK4.
 
 ## Reference preparation
@@ -268,6 +268,21 @@ Paired mode accepts `--stage4-dir DIR` for an existing Stage 4 result and uses t
 Stage 6 writes `extended_variants.tsv`, `transcript_annotations.tsv`, and the raw `vep_extended.tsv` under `dir_work/stage6/`. The variant table retains per-sample VCF depth, allele depth and allele fraction for Stage 2 or 3. For Stage 4 it retains PASS, coverage eligibility and read support for both time points. Join the variant and transcript tables by `variant_id` within the same run.
 
 The report includes cache entries for known variants, ClinVar significance where available, population frequencies, MANE transcript tags, HGVS, protein domains, and SIFT and PolyPhen predictions. These fields summarize available cache annotations. Interpret them in the context of the disease, the specific allele and the strength of the evidence. [Ensembl VEP cache](https://static.ensembl.org/info/docs/tools/vep/script/vep_cache.html)
+
+### Generate a PRE/POST HTML report
+
+Run the postprocessor with Python 3 and Matplotlib after completing paired Stages 4, 5, and 6. Use the same pair list and matching outputs from all three stages. For one patient, add `--person-id PATIENT01` and pass the corresponding `selected/PATIENT01` directories. The report reads the paired output tables, so Stages 1 and 2 can remain archived.
+
+```bash
+python3 report_pre_post.py \
+    --pairs pairs.tsv \
+    --stage4-dir "$dir_work/stage4/cohort" \
+    --stage5-dir "$dir_work/stage5/cohort" \
+    --stage6-dir "$dir_work/stage6/tumor-paired-pre-post/cohort" \
+    --output-dir pre-post-report
+```
+
+Use a new output directory whose parent already exists. Open `pre-post-report/index.html` and keep `pre-post-report/png/` alongside it. The cohort panels show absolute and paired changes in coding and nonsynonymous SNV candidate density, shared callable coding territory, detection status counts, and a gene-by-patient heatmap. The per-patient panels show PRE versus POST RNA allele fractions and a matrix and table of selected variants with Stage 6 annotations. Use `--top-genes` and `--max-variants` to change the default display limits of 20 genes and 20 detailed variants per patient. The allele-fraction scatter and detection counts use all Stage 4 candidates. The difference is POST minus PRE. Densities are shown as `NA` when the pair has no shared callable territory.
 
 ### Variant outputs
 
