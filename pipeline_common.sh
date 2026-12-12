@@ -118,9 +118,10 @@ start_log() {
 }
 
 # Keep Java and GATK scratch files in the sample's stage directory too.
+# add java options to gatk command line: limit GC resources
 run_gatk() (
     cd -- "$TMPDIR"
-    gatk --java-options "-Djava.io.tmpdir=." "$@"
+    gatk --java-options "-Djava.io.tmpdir=. $gatk_java_options_additional"  "$@"
 )
 
 load_work_directory() {
@@ -295,7 +296,7 @@ check_environment() {
         fastqc=$(
             # Read the detector's FastQC setting without altering the host environment.
             source "$UMI_DETECT_ENV"
-            if ((${RunFastQC:-0} != 0)); then
+            if ((${RunFastQC:-no} == "yes")); then
                 printf '%s/fastqc\n' "${FASTQC_PATH:?Set FASTQC_PATH when RunFastQC is enabled}"
             fi
         )
