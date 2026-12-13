@@ -1,8 +1,6 @@
-#!/bin/bash
-source ../rna-mutect.env
+#!/usr/bin/env bash
+set -Eeuo pipefail
 
-./prepare_rna_editing_bed.py \
-  /home/Common/ref/hg38_ensembl/REDIportal_mask_hg38_v3.txt \
-  --reference "$REFERENCE_FASTA" \
-  --cds-bed "$CDS_BED" \
-  --output /home/Common/ref/hg38_ensembl/REDIportal_mask_hg38_v3.cds.bed.gz
+pipeline_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+export PYTHONPATH="$pipeline_dir${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 -P -m tools.prepare_rna_editing_bed "$@"

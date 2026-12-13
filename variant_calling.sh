@@ -23,6 +23,39 @@ filter_mutect_calls() {
     require_files "$filtered_vcf" "$filtered_vcf.tbi" "$filtered_vcf.filtering_stats.tsv"
 }
 
+normalize_pass_mutect_alleles() {
+    # GATK uses pipes between ALT statuses and commas within one status.
+    # Convert INFO/AS_FilterStatus to Number=A VCF syntax before splitting ALT.
+    bcftools view -f PASS -Ov "$1" |
+        awk '
+            BEGIN { FS = OFS = "\t" }
+            /^#/ { print; next }
+            {
+                alt_count = split($5, alts, ",")
+                field_count = split($8, info, ";")
+                for (i = 1; i <= field_count; i++) {
+                    if (info[i] !~ /^AS_FilterStatus=/) continue
+                    value = substr(info[i], length("AS_FilterStatus=") + 1)
+                    if (value == ".") continue
+                    if (index(value, "|") || alt_count == 1) {
+                        gsub(/,/, "\\&", value)
+                        gsub(/\|/, ",", value)
+                    }
+                    if (split(value, statuses, ",") != alt_count) {
+                        printf "Invalid AS_FilterStatus for %d ALT alleles at %s:%s: %s\n",
+                            alt_count, $1, $2, info[i] > "/dev/stderr"
+                        exit 1
+                    }
+                    info[i] = "AS_FilterStatus=" value
+                }
+                $8 = info[1]
+                for (i = 2; i <= field_count; i++) $8 = $8 ";" info[i]
+                print
+            }
+        ' |
+        bcftools norm -f "$REFERENCE_FASTA" -m -any -Ou
+}
+
 call_mutect() {
     local rna_bam=$1 control_bam=$2 control_sample=$3 vcf=$4
     shift 4
@@ -74,6 +107,7 @@ convert_realign_pairs_to_fastq() {
 
 realign_reads() {
     local role=$1 input_bam=$2 sample=$3
+    local -n result_bam=$4
     local prefix="$realign_dir/$role"
     local read_names="$prefix.read_names.txt"
     local filtered_bam="$prefix.filtered.bam"
@@ -84,6 +118,11 @@ realign_reads() {
     begin_step "Find $role read names overlapping candidate sites"
     samtools view -@ "$((threads - 1))" -F 0x400 -M -L "$bed" "$input_bam" |
         cut -f1 | LC_ALL=C sort -u > "$read_names"
+    if [[ "$role" == normal && ! -s "$read_names" ]]; then
+        log "No normal reads overlap the candidate sites after duplicate filtering. Using the original normal BAM for the targeted call."
+        result_bam=$input_bam
+        return
+    fi
     require_files "$read_names"
 
     begin_step "Recover both mates for the selected $role read names"
@@ -107,6 +146,7 @@ realign_reads() {
 
     begin_step "Index the realigned $role BAM"
     index_bam "$prefix.realigned.bam" "$threads"
+    result_bam="$prefix.realigned.bam"
 }
 
 run_variant_workflow() {
@@ -147,29 +187,30 @@ run_variant_workflow() {
         --data-sources-path "$FUNCOTATOR_SOURCES" --output "$maf" --output-file-format MAF
     require_files "$maf"
 
-    begin_step "Convert candidate coordinates from MAF to BED"
+    begin_step "Build candidate intervals from the discovery VCF"
     local realign_dir="$output_dir/hisat2"
     mkdir -- "$realign_dir"
     local bed="$realign_dir/variants.bed"
     local intervals="$realign_dir/variants.interval_list"
 
-    # Funcotator can omit the chr prefix. Use the reference index to resolve
-    # contig names and convert MAF's 1-based start to BED's 0-based start.
-    awk -F '\t' '
-        BEGIN { OFS = "\t" }
-        NR == FNR { contigs[$1] = 1; next }
-        /^#/ || $1 == "Hugo_Symbol" || NF == 0 { next }
-        {
-            chrom = $5
-            if (!(chrom in contigs) && chrom == "MT" && "chrM" in contigs) chrom = "chrM"
-            if (!(chrom in contigs) && ("chr" chrom) in contigs) chrom = "chr" chrom
-            if (!(chrom in contigs) || $6 !~ /^[0-9]+$/ || $7 !~ /^[0-9]+$/ || $6 < 1 || $7 < $6) {
-                print "Invalid MAF interval at line " FNR ": " $0 > "/dev/stderr"
-                exit 1
+    # VCF POS includes the anchor base of an indel. The second call has to
+    # include that base even when the MAF start is shifted past it.
+    gzip -cd -- "$initial_vcf" |
+        awk '
+            BEGIN { FS = OFS = "\t" }
+            NR == FNR { contigs[$1] = $2; next }
+            /^#/ || NF == 0 { next }
+            {
+                start = $2 - 1
+                end = start + length($4)
+                if (!($1 in contigs) || $2 !~ /^[1-9][0-9]*$/ || $4 == "." ||
+                    end <= start || end > contigs[$1]) {
+                    printf "Invalid VCF interval at %s:%s (%s)\n", $1, $2, $4 > "/dev/stderr"
+                    exit 1
+                }
+                print $1, start, end
             }
-            print chrom, $6 - 1, $7
-        }
-    ' "$REFERENCE_FASTA.fai" "$maf" > "$bed"
+        ' "$REFERENCE_FASTA.fai" - > "$bed"
     require_files "$bed"
 
     begin_step "Build the GATK interval list for targeted re-calling"
@@ -185,48 +226,15 @@ run_variant_workflow() {
         [[ -L "$index_link" ]] || fail "Cannot create HISAT2 index link: $index_link"
     done
 
-    realign_reads tumor "$presplit_bam" "$sample"
-    local realigned_normal=""
+    local realigned_tumor realigned_normal=""
+    realign_reads tumor "$presplit_bam" "$sample" realigned_tumor
     if [[ -n "$normal_bam" ]]; then
-        realign_reads normal "$normal_bam" "$normal_sample"
-        realigned_normal="$realign_dir/normal.realigned.bam"
+        realign_reads normal "$normal_bam" "$normal_sample" realigned_normal
     fi
 
     begin_step "Re-call final variants on the realigned reads"
-    call_mutect "$realign_dir/tumor.realigned.bam" "$realigned_normal" "$normal_sample" "$final_vcf" -L "$intervals"
+    call_mutect "$realigned_tumor" "$realigned_normal" "$normal_sample" "$final_vcf" -L "$intervals"
 }
-
-publish_variant_outputs() (
-    local destination=$1 parent publish_lock staging source
-    shift
-    parent=$(dirname -- "$destination")
-    mkdir -p -- "$parent"
-    staging=$(mktemp -d "$parent/.${destination##*/}.XXXXXX")
-    # Keep a previous result available for recovery if publication is interrupted.
-    trap 'if [[ ! -e "$staging/previous" ]]; then rm -rf -- "$staging"; fi' EXIT
-    mkdir -m 700 -- "$staging/new"
-    cp -- "$@" "$staging/new/"
-    for source in "$@"; do
-        require_files "$staging/new/${source##*/}"
-    done
-
-    exec {publish_lock}<"$parent"
-    flock "$publish_lock"
-    if [[ -e "$destination" || -L "$destination" ]]; then
-        [[ -d "$destination" && ! -L "$destination" ]] ||
-            fail "Cannot replace result path because it is a file or symlink: $destination"
-        log "WARNING: Replacing previous published results: $destination"
-        mv -T -- "$destination" "$staging/previous"
-    fi
-    if ! mv -T -- "$staging/new" "$destination"; then
-        if [[ -d "$staging/previous" ]]; then
-            mv -T -- "$staging/previous" "$destination" ||
-                fail "Cannot restore previous results. They are saved in $staging/previous"
-        fi
-        fail "Cannot publish results: $destination"
-    fi
-    rm -rf -- "$staging/previous"
-)
 
 finish_variant_stage() {
     local stage=$1 vcf="$output_dir/final.vcf.gz"
@@ -239,7 +247,7 @@ finish_variant_stage() {
 
     if [[ -n "$dir_out" && ! "$destination" -ef "$output_dir" ]]; then
         begin_step "Publish final VCF, index and statistics"
-        publish_variant_outputs "$destination" "${outputs[@]}"
+        publish_stage_outputs "$destination" 700 "${outputs[@]}"
         vcf="$destination/final.vcf.gz"
         check_mutect_output "$vcf"
     fi

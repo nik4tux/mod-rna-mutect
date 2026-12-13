@@ -56,7 +56,7 @@ start_log "$output_dir" stage4 "" "$scratch"
 begin_step "Validate pair metadata and shared resources"
 require_tools samtools bcftools gatk
 [[ -n "${CDS_BED:-}" ]] || fail "Set CDS_BED in the host configuration"
-REFERENCE_FASTA=$(realpath -m -- "$REFERENCE_FASTA")
+REFERENCE_FASTA=$(absolute_reference_path "$REFERENCE_FASTA")
 check_reference "$REFERENCE_FASTA"
 require_files "$CDS_BED"
 editing_bed=${RNA_EDITING_BED:-}
@@ -98,8 +98,7 @@ prepare_candidates() {
         filter_mutect_calls "$raw_vcf" "$vcf"
     fi
     # Normalize alleles against the same reference before comparing keys.
-    bcftools view -f PASS -Ou "$vcf" |
-        bcftools norm -f "$REFERENCE_FASTA" -m -any -Ou |
+    normalize_pass_mutect_alleles "$vcf" |
         bcftools query -f '%CHROM\t%POS\t%REF\t%ALT\t%INFO/AS_FilterStatus\n' |
         awk 'BEGIN {FS = OFS = "\t"} $5 == "SITE" || $5 == "PASS" || $5 == "." {print $1, $2, $3, $4}' \
         > "$pair_dir/$label.candidates.tsv"

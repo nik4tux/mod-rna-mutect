@@ -117,11 +117,43 @@ start_log() {
     mkdir -p -- "$TMPDIR"
 }
 
+publish_stage_outputs() (
+    local destination=$1 directory_mode=$2 parent publish_lock staging source
+    shift 2
+    parent=$(dirname -- "$destination")
+    mkdir -p -- "$parent"
+    staging=$(mktemp -d "$parent/.${destination##*/}.XXXXXX")
+    # Keep a previous result available for recovery if publication is interrupted.
+    trap 'if [[ ! -e "$staging/previous" ]]; then rm -rf -- "$staging"; fi' EXIT
+    mkdir -m "$directory_mode" -- "$staging/new"
+    cp -- "$@" "$staging/new/"
+    for source in "$@"; do
+        require_files "$staging/new/${source##*/}"
+    done
+
+    exec {publish_lock}<"$parent"
+    flock "$publish_lock"
+    if [[ -e "$destination" || -L "$destination" ]]; then
+        [[ -d "$destination" && ! -L "$destination" ]] ||
+            fail "Cannot replace result path because it is a file or symlink: $destination"
+        log "WARNING: Replacing previous published results: $destination"
+        mv -T -- "$destination" "$staging/previous"
+    fi
+    if ! mv -T -- "$staging/new" "$destination"; then
+        if [[ -d "$staging/previous" ]]; then
+            mv -T -- "$staging/previous" "$destination" ||
+                fail "Cannot restore previous results. They are saved in $staging/previous"
+        fi
+        fail "Cannot publish results: $destination"
+    fi
+    rm -rf -- "$staging/previous"
+)
+
 # Keep Java and GATK scratch files in the sample's stage directory too.
 # add java options to gatk command line: limit GC resources
 run_gatk() (
     cd -- "$TMPDIR"
-    gatk --java-options "-Djava.io.tmpdir=. $gatk_java_options_additional"  "$@"
+    gatk --java-options "-Djava.io.tmpdir=. ${gatk_java_options_additional:-}"  "$@"
 )
 
 load_work_directory() {
@@ -296,7 +328,7 @@ check_environment() {
         fastqc=$(
             # Read the detector's FastQC setting without altering the host environment.
             source "$UMI_DETECT_ENV"
-            if ((${RunFastQC:-no} == "yes")); then
+            if [[ "${RunFastQC:-no}" == yes ]]; then
                 printf '%s/fastqc\n' "${FASTQC_PATH:?Set FASTQC_PATH when RunFastQC is enabled}"
             fi
         )
@@ -322,7 +354,9 @@ check_environment() {
                 END { if (!found) print "VEP help did not report its version" > "/dev/stderr"; exit !found }
             '
         fi
-        if [[ "$umi_mode" == full ]]; then record_version python3 -c 'import pysam; print("pysam", pysam.__version__)'; fi
+        if [[ "$umi_mode" == full ]]; then
+            record_version python3 "$(dirname -- "${BASH_SOURCE[0]}")/pipeline_common.py" pysam-version
+        fi
         if [[ "$umi_mode" != off ]]; then
             printf '\n# umi-detect script checksum\n'
             sha256sum -- "$UMI_DETECT"
@@ -340,6 +374,12 @@ check_environment() {
             log "WARNING: STAR index destination cannot be written: $index_parent. Stage 0 needs a readable prebuilt index for the measured read length."
         fi
     fi
+}
+
+absolute_reference_path() {
+    local fasta=$1
+    if [[ "$fasta" != /* ]]; then fasta="$PWD/$fasta"; fi
+    printf '%s\n' "$fasta"
 }
 
 check_reference() {

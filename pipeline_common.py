@@ -45,6 +45,13 @@ def umi_extraction_args(filename):
     return args
 
 
+def pysam_version():
+    """Report the version of the optional dependency for full UMI analysis."""
+    import pysam
+
+    print("pysam", pysam.__version__)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -52,14 +59,17 @@ def main():
     measure.add_argument("fastqs", nargs="+")
     extract = commands.add_parser("umi-args", help="Print the validated umi-tools extraction arguments")
     extract.add_argument("report")
+    commands.add_parser("pysam-version", help="Print the installed pysam version")
     args = parser.parse_args()
     try:
         if args.command == "read-length":
             print(max(length for filename in args.fastqs for length in fastq_read_lengths(filename)))
-        else:
+        elif args.command == "umi-args":
             for option in umi_extraction_args(args.report):
                 print(option)
-    except (OSError, EOFError, ValueError) as error:
+        else:
+            pysam_version()
+    except (OSError, EOFError, ImportError, ValueError) as error:
         parser.exit(1, f"ERROR: {error}\n")
 
 

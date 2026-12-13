@@ -100,7 +100,7 @@ cd ~/work
 git clone https://github.com/nik4tux/mod-rna-mutect.git
 ```
 
-For optional UMI detection, clone `umi-detect` into `~/work` as well. With that checkout, set `UMI_DETECT` to `~/work/umi-detect/detect_umi.py` and `UMI_DETECT_ENV` to `~/work/umi-detect/umi-detect-fast.env`, using absolute paths or `$HOME` in `rna-mutect-local.env`. For UMI deduplication, install `umi-tools-rs` and set `UMI_TOOLS` to its executable. [umi-detect](https://github.com/nik4tux/umi-detect) · [umi-tools-rs](https://github.com/vertti/umi-tools-rs)
+For optional UMI detection, clone `umi-detect` into `~/work` as well. With that checkout, set `UMI_DETECT` to `~/work/umi-detect/detect_umi.py` and `UMI_DETECT_ENV` to `~/work/umi-detect/umi-detect-fast.env`, using absolute paths or `$HOME` in `rna-mutect-local.env`. If the checkout is nested one level deeper as on the development host, include that extra directory in both paths. For UMI deduplication, install `umi-tools-rs` and set `UMI_TOOLS` to its executable. [umi-detect](https://github.com/nik4tux/umi-detect) · [umi-tools-rs](https://github.com/vertti/umi-tools-rs)
 
 `rna-mutect-local.env` holds host-specific settings such as the reference directory (`ref_base`) and executable paths. `rna-mutect.env` loads it and sets pipeline defaults and individual reference filenames. Set `dir_in`, `dir_work`, and optionally `dir_out` for each dataset.
 
@@ -152,6 +152,9 @@ conda activate mutect
 # install
 conda install samtools bcftools htslib google-cloud-sdk -y
 
+# Matplotlib for PRE/POST HTML reports.
+conda install conda-forge::matplotlib-base -y
+
 conda install star gatk4 -y
 # gatk4 installs its Java runtime dependency.
 
@@ -159,7 +162,6 @@ conda install star gatk4 -y
 # conda install hisat2       # targeted realignment
 # conda install bwa-mem2     # normal DNA alignment
 # conda install pysam fastqc # full UMI analysis
-# conda install matplotlib   # PRE/POST HTML report
 
 conda deactivate
 ```
@@ -414,7 +416,7 @@ Use `prepare_wes_bam.sh` for paired-end normal DNA FASTQs from WES or WGS. It ru
 ./index_ref_BWA.sh --wes-env wes.env rna-mutect.env
 ```
 
-The index builder and WES preparation use the same `WES_BWA_INDEX` prefix, which defaults to `REFERENCE_FASTA`. The builder checks write access to the directory containing that prefix before building. Set `WES_ALIGNER=bwa` for BWA-MEM instead of BWA-MEM2. Use a separate prefix for each aligner or reference. A repeat build reuses a complete index.
+The index builder and WES preparation use the same `WES_BWA_INDEX` prefix, which is `${ref_base}/BWA_index` in the supplied `wes.env`. Leave `WES_BWA_INDEX` empty to use `REFERENCE_FASTA`. The builder checks write access to the directory containing that prefix before building. Set `WES_ALIGNER=bwa` for BWA-MEM instead of BWA-MEM2. Use a separate prefix for each aligner or reference. A repeat build reuses a complete index.
 
 Set `WES_DIR_IN` to the directory containing the normal DNA FASTQs, or leave it empty to use `dir_in`.
 
@@ -427,14 +429,14 @@ The utility aligns to the full reference, sorts by coordinate, removes DNA dupli
 
 ### When to use targeted HISAT2 realignment
 
-Enable realignment to reproduce the original workflow or to check candidates whose support may depend on alignment, such as indels near splice junctions. After the first Mutect2 call, HISAT2 realigns read pairs that overlap candidate sites. A second Mutect2 call re-evaluates the candidate intervals. Stage 2 realigns tumor reads. Stage 3 realigns tumor and matched-normal reads. Start with the default `NO` for exploratory calling, and use `FilterMutectCalls` before interpreting either call set. [Original modern-rna-mutect workflow](https://github.com/seq2c/modern-rna-mutect)
+Enable realignment to reproduce the original workflow or to check candidates whose support may depend on alignment, such as indels near splice junctions. After the first Mutect2 call, HISAT2 realigns read pairs that overlap candidate intervals built from the discovery VCF. Those intervals include the VCF anchor base for indels. A second Mutect2 call re-evaluates the candidate intervals. Stage 2 realigns tumor reads. Stage 3 realigns tumor and matched-normal reads. If the normal has no reads overlapping the candidate intervals after duplicate filtering, the targeted call uses the original normal BAM. Start with the default `NO` for exploratory calling, and use `FilterMutectCalls` before interpreting either call set. [Original modern-rna-mutect workflow](https://github.com/seq2c/modern-rna-mutect)
 
 `SAM2FASTQ_check_unbalanced_pairs=YES` checks each selected BAM for reads with missing mates before `SamToFastq`. If any are found, the stage logs the sample and number of affected reads, then uses `LENIENT` for that conversion. Picard omits those reads from the paired FASTQs. With `NO`, `SamToFastq` runs with its default validation and the precheck is skipped.
 
 #### Test results
 
 - Both `YES` and `NO` completed in Stages 2 and 3 on real BAMs in a targeted chr17 test. In a separate Stage 3 comparison on GRCh38 `chr17:7,000,000–9,500,000`, the fork and the original produced identical VCF records for tumor RNA and matched-normal WGS, with 393 records before and 55 after realignment.
-- In a broader chr17 comparison of HCC1395 tumor RNA and HCC1395BL normal WGS, 358,360 bases within SEQC2 high-confidence regions had at least 20× depth in both samples (MAPQ ≥30, base quality ≥20). Both modes recovered the two benchmark SNVs. Realignment reduced `PASS` alleles absent from the benchmark from 82 to 35, driven by a reduction in unmatched indels from 58 to 4. Unmatched SNVs increased from 24 to 30. The evaluated regions contained zero benchmark indels, so indel sensitivity remains unmeasured. The test used `LENIENT` for the normal BAM conversion after Picard reported three reads without mates. [SEQC2 benchmark](https://pmc.ncbi.nlm.nih.gov/articles/PMC8532138/)
+- In a broader chr17 comparison of HCC1395 tumor RNA and HCC1395BL normal WGS, 358,360 bases within SEQC2 high-confidence regions had at least 20× depth in both samples (MAPQ ≥30, base quality ≥20). Both modes recovered the two benchmark SNVs. Using discovery-VCF intervals, realignment reduced `PASS` alleles absent from the benchmark from 82 to 31. Unmatched indels went from 58 to 2, SNVs from 24 to 28, and MNVs from 0 to 1. The evaluated regions contained zero benchmark indels, so indel sensitivity remains unmeasured. The rerun reused the original discovery VCF and no-realignment baseline, and used `LENIENT` for three normal reads without mates. [SEQC2 benchmark](https://pmc.ncbi.nlm.nih.gov/articles/PMC8532138/)
 
 ### Stage 4 · Compare tumor RNA before and after treatment
 
@@ -467,7 +469,7 @@ Results are under `dir_work/stage4/selected/PATIENT01/` for a single patient or 
 - `paired_variants.tsv` contains the union of coding candidates passing filters in either sample, with PASS flags, coverage eligibility, depth, alternate-read count, and allele fraction in both samples. Use `PASS_PRE_ONLY`, `PASS_POST_ONLY`, and `PASS_BOTH` to compare detection within shared callable territory. `NOT_SHARED_CALLABLE` marks candidates outside that territory. Pileup reports exact anchor support for SNVs and simple indels. Indels shifted within repeats and complex alleles can require local review. A one-sided PASS call describes detection in the two samples and does not establish acquisition or loss of the mutation.
 - `paired_summary.tsv` reports coding SNV candidate density in each biopsy and its POST-minus-PRE difference using the same callable denominator. Density is `NA` if the shared territory is empty. These are RNA-derived tumor-only candidates. Clinical response and the tumor-cell fraction require separate measurements.
 
-To build the optional mask from a REDIportal export, run from the project directory with the same FASTA and coding BED as Stage 4.
+To build the optional mask from a REDIportal export, run from the project directory with the same FASTA and coding BED as Stage 4. The shell wrapper `tools/prepare_rna_editing_bed.sh` accepts the same arguments as the Python module.
 
 ```bash
 python3 -m tools.prepare_rna_editing_bed /path/to/REDIportal_mask_hg38_v3.txt.gz \
@@ -520,6 +522,29 @@ Stage 6 writes `extended_variants.tsv`, `transcript_annotations.tsv`, and the ra
 
 The report includes cache entries for known variants, ClinVar significance where available, population frequencies, MANE transcript tags, HGVS, protein domains, and SIFT and PolyPhen predictions. These fields summarize available cache annotations. Interpret them in the context of the disease, the specific allele and the strength of the evidence. [Ensembl VEP cache](https://static.ensembl.org/info/docs/tools/vep/script/vep_cache.html)
 
+### Run paired Stages 4–6 in batch and generate HTML reports
+
+Run [`run_pre_post_batch.sh`](run_pre_post_batch.sh) from the `mutect` environment. [Install Matplotlib](#prepare-the-mutect-conda-environment) and configure the Stage 4 coding BED and the Stage 6 VEP cache before the full run.
+
+Pass the dataset work directory containing Stage 0's `pipeline.env` and the results of Stages 1 and 2, followed by a TSV with columns `sample_id`, `person_id`, and `status`. A ready pair has one `PRE` and one `POST` sample with a Stage 1 completion marker, a readable pre-split BAM and its index, and a Stage 2 Mutect2 VCF with its index and statistics for each sample. The batch prints the reason it skips each incomplete pair.
+
+```bash
+conda activate mutect
+./run_pre_post_batch.sh /data/work/your-dataset pairs.tsv --dry-run
+./run_pre_post_batch.sh /data/work/your-dataset pairs.tsv
+```
+
+Use `--dry-run` to check pair readiness without starting analysis. `--env FILE` selects the pipeline configuration, and `--threads N` sets the VEP worker count.
+
+Each run creates a new directory under `DIR_WORK/pre-post-runs/` with these outputs.
+
+- `report/index.html` is the cohort report.
+- `report-by-patient/PERSON_ID/index.html` is the individual report.
+- `pairs.tsv` records the pairs included in the run.
+- `work/stage4/`, `work/stage5/`, and `work/stage6/` contain the stage outputs and logs.
+
+Keep each report's `png/` directory beside its HTML file.
+
 ### Generate a PRE/POST HTML report
 
 Run the postprocessor with Python 3 and Matplotlib after completing paired Stages 4, 5, and 6. Use the same pair list and matching outputs from all three stages. For one patient, add `--person-id PATIENT01` and pass the corresponding `selected/PATIENT01` directories. The report reads the paired output tables, so Stages 1 and 2 can remain archived.
@@ -538,8 +563,8 @@ Use a new output directory whose parent already exists. Open `pre-post-report/in
 ### Variant outputs
 
 - Each Mutect2 call uses one process across the requested territory. `--threads` sets the native PairHMM thread count and is also used for HISAT2 and BAM I/O where applicable.
-- With realignment enabled, Funcotator annotates discovery calls and defines candidate sites using the fork's hg38 settings. HISAT2 realigns both mates from the pre-split RNA BAM and, if supplied, from the matched-normal BAM. The second Mutect2 call is restricted to the candidate intervals. A discovery VCF with zero variants completes successfully and becomes the final VCF.
+- With realignment enabled, Funcotator annotates discovery calls using the fork's hg38 settings. The discovery VCF defines the candidate intervals. HISAT2 realigns both mates from the pre-split RNA BAM and, if supplied, from the matched-normal BAM. The second Mutect2 call is restricted to the candidate intervals. A discovery VCF with zero variants completes successfully and becomes the final VCF.
 - `final.vcf.gz`, `final.vcf.gz.tbi`, and `final.vcf.gz.stats` are written in either mode. The final VCF contains raw Mutect2 calls for downstream filtering, as in the upstream workflow. Stages 2 and 3 retain discovery and realignment files when those steps run. If `dir_out` is set, each stage publishes the three final files under `dir_out/SAMPLE_ID/stage2/` or `dir_out/SAMPLE_ID/stage3/`. Stage 2 also publishes the filtered VCF, its index, and filtering statistics when run with `--filter`.
 
 Stages 1–3 keep their logs and work files in separate subdirectories under `dir_work/SAMPLE_ID/`. Stage 0 can be retried after a failure. Stages 1–3 check the files they produce and record operation failures in their logs. RNA BAM preparation omits BQSR, following modern-rna-mutect. The current variant-calling workflow also omits Mutect2 contamination estimation and read-orientation modeling.
-Re-running WES preparation or stages 1–3 warns on stderr and in the new log, then clears that sample's stage directory before processing. Stages 2 and 3 replace previously published results in `dir_out` after the new outputs have been validated.
+Re-running stages 1–3 warns on stderr and in the new log, then clears that sample's stage directory before processing. WES preparation replaces the previous results only after the new BAM, index, and metrics have been validated. Stages 2 and 3 replace previously published results in `dir_out` after the new outputs have been validated.

@@ -82,9 +82,10 @@ begin_step "Validate the reference and VEP"
 require_tools python3
 threads=${threads_override:-${THREADS:-1}}
 require_cli_threads --threads "$threads"
-reference=${REFERENCE_FASTA:-}
-require_files "$reference" "$reference.fai"
-REFERENCE_FASTA=$(realpath -e -- "$reference")
+require_files "${REFERENCE_FASTA:-}"
+REFERENCE_FASTA=$(absolute_reference_path "$REFERENCE_FASTA")
+reference=$REFERENCE_FASTA
+require_files "$reference.fai"
 vep_command=()
 read -r -a vep_command <<< "${ensembl_vep:-vep}"
 require_tools "${vep_command[0]}"
@@ -113,8 +114,7 @@ else
         filtered="$output_dir/filtered.vcf.gz"
         filter_mutect_calls "$raw" "$filtered"
     fi
-    bcftools view -f PASS -Ou "$filtered" |
-        bcftools norm -f "$REFERENCE_FASTA" -m -any -Ou |
+    normalize_pass_mutect_alleles "$filtered" |
         bcftools query -f '%CHROM\t%POS\t%REF\t%ALT\t%INFO/AS_FilterStatus[\t%SAMPLE:%DP:%AD:%AF]\n' |
         python3 "$helper" sample "$sample" "$reference" "$input_vcf" "$evidence"
 fi

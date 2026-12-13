@@ -48,10 +48,29 @@ sample=${args[0]}
 load_sample_directory "$env_file" "$sample"
 load_pipeline_env "$wes_env_file"
 output_dir="$sample_dir/wes"
-mkdir -p -- "$HOME/tmp"
+mkdir -p -- "$HOME/tmp" "$sample_dir"
+# Keep the published BAM intact while processing and serialize attempts per sample.
+exec {wes_lock}>"$sample_dir/.wes.lock"
+flock -n "$wes_lock" || cli_error 'WES preparation is already running for %q' "$sample"
 scratch=$(mktemp -d "$HOME/tmp/wes.XXXXXXXX")
-trap 'rm -rf -- "$scratch"' EXIT
-start_log "$output_dir" prepare_wes_bam restart "$scratch"
+attempt_dir="$scratch/result"
+attempt_log="$attempt_dir/prepare_wes_bam.log"
+exec {original_stderr}>&2
+cleanup() {
+    local status=$? failed_log
+    if ((status != 0)) && [[ -f "$attempt_log" ]]; then
+        if failed_log=$(mktemp "$HOME/tmp/wes-failed.XXXXXXXX.log") &&
+            mv -- "$attempt_log" "$failed_log"; then
+            printf 'WES failure log: %s\n' "$failed_log" >&"$original_stderr"
+        else
+            printf 'WES failure log: %s\n' "$attempt_log" >&"$original_stderr"
+            return
+        fi
+    fi
+    rm -rf -- "$scratch"
+}
+trap cleanup EXIT
+start_log "$attempt_dir" prepare_wes_bam "" "$scratch"
 
 begin_step "Validate the reference, aligner and paired DNA FASTQs"
 threads=${threads_override:-${THREADS:-1}}
@@ -112,7 +131,7 @@ cut -f1,2 "$REFERENCE_FASTA.fai" | diff - "$scratch/dictionary.tsv" ||
 
 begin_step "Remove duplicate DNA fragments"
 deduplicated_bam="$scratch/deduplicated.bam"
-metrics="$output_dir/$sample.duplicate_metrics.txt"
+metrics="$attempt_dir/$sample.duplicate_metrics.txt"
 run_gatk MarkDuplicates -I "$sorted_bam" -O "$deduplicated_bam" -M "$metrics" \
     --REMOVE_DUPLICATES true --CREATE_INDEX false
 check_bam "$deduplicated_bam"
@@ -142,14 +161,16 @@ samtools idxstats "$processed_bam" | awk '{ mapped += $3 } END { exit (mapped ==
     fail "No mapped reads found in the normal DNA BAM"
 
 begin_step "Publish the indexed normal DNA BAM for stage 3"
-final_bam="$output_dir/$sample.wes.bam"
-# Stage the BAM next to its final path so publication is a rename even if
-# the scratch directory and results live on different filesystems.
-mv -- "$processed_bam" "$output_dir/.bam.pending"
+final_bam="$attempt_dir/$sample.wes.bam"
+mv -- "$processed_bam" "$final_bam"
 mv -- "$processed_bam.bai" "$final_bam.bai"
-mv -- "$output_dir/.bam.pending" "$final_bam"
 check_bam "$final_bam"
 require_bam_index "$final_bam"
-printf '%s\n' "$sample" > "$output_dir/complete"
-require_files "$output_dir/complete"
-log "Complete. Normal BAM: $final_bam (SM=$sample)"
+printf '%s\n' "$sample" > "$attempt_dir/complete"
+permission_source="$attempt_dir"
+if [[ -d "$output_dir" ]]; then permission_source="$output_dir"; fi
+output_mode=$(stat -c %a -- "$permission_source")
+publish_stage_outputs "$output_dir" "$output_mode" "$final_bam" "$final_bam.bai" "$metrics" \
+    "$attempt_dir/complete" "$attempt_log"
+exec 4>>"$output_dir/prepare_wes_bam.log"
+log "Complete. Normal BAM: $output_dir/$sample.wes.bam (SM=$sample)"

@@ -11,7 +11,8 @@ Usage: index_ref_BWA.sh [--wes-env FILE] CONFIG_ENV
 
 Read REFERENCE_FASTA from CONFIG_ENV and DNA settings from --wes-env FILE
 (default: wes.env next to the script). WES_ALIGNER defaults to bwa-mem2.
-WES_BWA_INDEX sets the output prefix and defaults to REFERENCE_FASTA.
+The supplied wes.env uses ${ref_base}/BWA_index. Leave WES_BWA_INDEX
+empty to use REFERENCE_FASTA as the index prefix.
 USAGE
 }
 
