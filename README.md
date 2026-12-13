@@ -2,20 +2,22 @@
 
 Mod-RNA-MuTect is a fork of modern-rna-mutect, which adapts the RNA-MuTect workflow for GATK4. The fork detects and analyzes somatic variant candidates in RNA-seq data. [modern-rna-mutect](https://github.com/seq2c/modern-rna-mutect) · [RNA-MuTect](https://github.com/broadinstitute/RNA_MUTECT_1.0-1)
 
-RNA-MuTect v1 used a STAR-aligned tumor RNA BAM, a matched-normal DNA BAM, and initial MuTect calls annotated in MAF format on GRCh37/hg19. Modern-rna-mutect integrated discovery, annotation, realignment, and re-calling with GATK4 and HISAT2. It added tumor-only mode and documented a GRCh38/hg38 setup. [RNA-MuTect v1 inputs](https://github.com/broadinstitute/RNA_MUTECT_1.0-1) · [modern-rna-mutect](https://github.com/seq2c/modern-rna-mutect) · [Yizhak et al. (2019)](https://www.science.org/doi/10.1126/science.aaw0726)
+RNA-MuTect v1 used a STAR-aligned tumor RNA BAM, a matched-normal DNA BAM, and initial MuTect calls annotated in MAF format on GRCh37/hg19. Modern-rna-mutect integrated discovery, annotation, realignment, and re-calling with GATK4 and HISAT2. It added tumor-only mode and documented a GRCh38/hg38 setup. [RNA-MuTect v1 inputs](https://github.com/broadinstitute/RNA_MUTECT_1.0-1) · [modern-rna-mutect](https://github.com/seq2c/modern-rna-mutect) · [Yizhak et al. (2019)](https://pmc.ncbi.nlm.nih.gov/articles/PMC7350423/)
 
 Mod-RNA-MuTect automates processing from paired-end RNA-seq FASTQ to variant annotation. It includes STAR index selection, optional UMI detection, duplicate handling, and detailed stage logs. It retains tumor-only and matched-normal calling with optional targeted HISAT2 realignment, adds WGS and WES BAM preparation for matched normals, and compares RNA-derived variant candidates before and after treatment in shared callable coding regions. Ensembl VEP annotation is available in all three analysis modes. [Ensembl VEP](https://www.ensembl.org/tools/vep)
 
-The fork was tested on real and synthetic data. In targeted comparisons on real data, initial and final VCF records matched the upstream results for tumor-only RNA-seq and for tumor RNA with matched-normal WES or WGS. The fork includes a patch to the GENCODE annotation bundled with Funcotator to work around an error when annotating certain deletions overlapping a 5′ UTR. [Test results](#test-results) · [GATK issue #6345](https://github.com/broadinstitute/gatk/issues/6345)
+The fork includes a patch for a GENCODE annotation bundled with Funcotator that can fail on deletions overlapping a 5′ UTR. Historical upstream comparisons and the SEQC2 benchmark are documented separately. [GATK issue #6345](https://github.com/broadinstitute/gatk/issues/6345) · [Test results](test/README.md)
+
+[Scenarios](#analysis-scenarios) · [Quick start](#tumor-only-from-fastq-to-vcf) · [Installation](#installation-process) · [Reference preparation](#reference-preparation) · [Configuration](#configure-and-run) · [PRE/POST batch](#run-paired-stages-46-in-batch-and-generate-html-reports)
 
 ## References
 [modern-rna-mutect](https://github.com/seq2c/modern-rna-mutect)
 
 [RNA-MuTect v.1](https://github.com/broadinstitute/RNA_MUTECT_1.0-1)
 
-[Yizhak et al. (2019)](https://www.science.org/doi/10.1126/science.aaw0726)
+[Yizhak et al. (2019)](https://pmc.ncbi.nlm.nih.gov/articles/PMC7350423/)
 
-[Mutect2](https://gatk.broadinstitute.org/hc/en-us/articles/360037593851-Mutect2)
+[Mutect2](https://gatk.broadinstitute.org/hc/en-us/articles/30332058799003-Mutect2)
 [Mutect2 publication](https://www.biorxiv.org/content/10.1101/861054v1.full.pdf)
 
 ## Stages
@@ -40,6 +42,40 @@ Stage 6 adds extended VEP cache annotation for tumor-only, matched-normal, and p
 | **Tumor-only** | Identify expressed variant candidates in one tumor sample. | Paired-end tumor RNA-seq FASTQs, reference genome, panel of normals, and population germline resource. | **Stage 1** produces indexed pre-split and split RNA BAMs and alignment and duplicate-handling QC. **Stage 2** produces a raw Mutect2 VCF, index, and statistics, with optional targeted HISAT2 realignment and re-calling. | Provides candidates for follow-up. Without matched normal DNA, some calls may be inherited variants or RNA-specific artifacts. |
 | **Matched-normal** | Identify expressed somatic variant candidates using normal DNA from the same patient. | Tumor-only inputs plus an indexed matched-normal DNA BAM aligned to the same reference and its sample name. | **Stage 1** produces indexed tumor RNA BAMs and QC. **Stage 3** produces a raw tumor–normal Mutect2 VCF, index, and statistics, with optional targeted realignment and re-calling. Stage 3 runs independently of Stage 2. | Normal DNA helps distinguish somatic from inherited variants detectable in the sampled tumor transcriptome. |
 | **Tumor-paired-pre-post** | Measure the change in expressed variant burden between biopsies taken before and after treatment. | Paired-end tumor RNA-seq FASTQs at both time points, a patient/sample mapping with PRE and POST labels, and a shared coding-region annotation. | **Stage 1** produces RNA BAMs and QC for both biopsies. **Stage 2** produces the tumor-only Mutect2 calls. **Stage 4** filters the calls as needed and reports shared callable coding territory, read support in both samples, and the change in coding SNV candidate density per callable megabase. | Measures molecular change in the sampled tissue. Assess clinical response with imaging or pathology. |
+
+## Tumor-only from FASTQ to VCF
+
+On a new host, [install the tools](#installation-process), [prepare the reference files](#reference-preparation), and apply the [minimal tumor-only configuration](#configure-and-run). Use one pair of gzip-compressed tumor RNA FASTQs with matching read names and order.
+
+Replace the example paths and filenames below with yours. Use a fresh `dir_work` for the dataset. The input directory must already exist. Stages 0–2 can create the working and output directories if the parent path is writable. Leave `dir_out` empty to keep the call files under `dir_work`.
+
+```bash
+(
+    set -eo pipefail
+    cd "$HOME/work/mod-rna-mutect"
+    conda activate mutect
+    export RNA_MUTECT_BASE="$PWD"
+    export dir_in=/data/fastq dir_work=/data/work/tumor-only dir_out=/data/results/tumor-only
+    sample=SAMPLE01
+    r1=sample01_R1.fastq.gz
+    r2=sample01_R2.fastq.gz
+
+    ./rna-mutect-check.sh
+    # Stage 0 runs once per dataset and takes FASTQ names without a sample ID.
+    ./0_prepare_pipeline.sh --env rna-mutect.env "$r1" "$r2"
+    ./1_run_rna_bam.sh --env rna-mutect.env "$sample" "$r1" "$r2"
+    ./2_run_rna_mutect.sh --env rna-mutect.env --filter "$sample"
+
+    calls="${dir_out:-$dir_work}/$sample/stage2"
+    bcftools query -l "$calls/final.vcf.gz"
+    bcftools view -H "$calls/final.vcf.gz" | wc -l
+    bcftools view -H -f PASS "$calls/filtered.vcf.gz" | wc -l
+)
+```
+
+Stage 0 writes `pipeline.env` and `versions.txt` in `dir_work`. Check the Stage 1 BAMs under `dir_work/SAMPLE01/stage1/`. Stage 2 writes `final.vcf.gz`, its `.tbi` index, and its `.stats` file. The `--filter` option also writes `filtered.vcf.gz` and its index and filtering statistics. The last three commands print the VCF sample name, raw record count, and `PASS` record count. A successful run can have zero calls. Repeat Stages 1 and 2 for each additional tumor sample that shares the dataset settings.
+
+For datasets with Stages 0–2 complete, use the [PRE/POST batch script](#run-paired-stages-46-in-batch-and-generate-html-reports) to run Stages 4–6 and create HTML reports.
 
 ## Software tools used
 [STAR](https://github.com/alexdobin/STAR)
@@ -73,54 +109,9 @@ Disk space for reference databases and alignment software indices: at least 100 
 
 The optional human HISAT2 graph index build has higher memory requirements. See [Build alignment indexes](#build-alignment-indexes).
 
-## Installation Overview
-The process of preparing the software package for use can be briefly divided into the following stages:
-
-1) Installing Conda, creating Conda environments, and installing the required software;
-
-2) Downloading reference databases;
-
-3) Generating indices for alignment tools;
-
-4) Configuring paths to the software and resources within an environment variable configuration file.
-
 ## Installation process
 
-Here and throughout, we assume that the reference data files are installed in the (`~/ref/hg38_ensembl`) folder,
-while the programs and working files are installed in the (`~/work`) folder.
-
-```bash
-mkdir -p "$HOME/ref/hg38_ensembl" "$HOME/work"
-```
-
-### Clone the pipeline
-
-```bash
-cd ~/work
-git clone https://github.com/nik4tux/mod-rna-mutect.git
-```
-
-For optional UMI detection, clone `umi-detect` into `~/work` as well. With that checkout, set `UMI_DETECT` to `~/work/umi-detect/detect_umi.py` and `UMI_DETECT_ENV` to `~/work/umi-detect/umi-detect-fast.env`, using absolute paths or `$HOME` in `rna-mutect-local.env`. If the checkout is nested one level deeper as on the development host, include that extra directory in both paths. For UMI deduplication, install `umi-tools-rs` and set `UMI_TOOLS` to its executable. [umi-detect](https://github.com/nik4tux/umi-detect) · [umi-tools-rs](https://github.com/vertti/umi-tools-rs)
-
-`rna-mutect-local.env` holds host-specific settings such as the reference directory (`ref_base`) and executable paths. `rna-mutect.env` loads it and sets pipeline defaults and individual reference filenames. Set `dir_in`, `dir_work`, and optionally `dir_out` for each dataset.
-
-
-### Install external software tools
-
-Tested versions include STAR 2.7.11b, GATK 4.6.2.0, samtools 1.24, HISAT2 2.2.3, and Ensembl VEP 116.3.
-
-There are several ways to install these packages.
-
-*recommended way*
-
-Use `mutect` for the main workflow. Create the separate `vep` environment if you plan to run Stages 5 or 6.
-
-Launch all stages from the `mutect` environment. The supplied configuration runs VEP from the dedicated `vep` environment for Stages 5 and 6. Stage 0 also checks the configured VEP command and records its version.
-
-*more difficult way*
-
-Install and configure the necessary software directly on the system (natively), and add the paths to these tools to the `PATH` environment variable.
-Set `ensembl_vep` to the VEP command and `UMI_TOOLS` and `UMI_DETECT` to the paths for `umi-tools-rs` and `detect_umi.py`, respectively, in `rna-mutect-local.env` if you use those tools.
+The examples use `~/work` for the checkout and `~/ref/hg38_ensembl` for reference resources.
 
 ### Install and configure Conda package manager
 Installing "Conda" does not require superuser privileges.
@@ -166,7 +157,7 @@ conda install star gatk4 -y
 conda deactivate
 ```
 
-In the event of conflicts between versions of the software being installed, identify the package(s) causing the issue and install them directly onto your system, following the method recommended by the manufacturer. Typically, this simply involves downloading and extracting the executable files, then adding the path to them to an environment variable `PATH`
+The examples use `mutect` as the environment name. If you chose another name, activate that environment instead. For a native installation, add the tools' executable directories to `PATH`. [Tested versions](test/README.md#test-environments)
 
 ### Prepare the optional `vep` Conda environment
 
@@ -181,70 +172,67 @@ conda install 'ensembl-vep=116.3' -y
 conda deactivate
 ```
 
+### Clone and configure the pipeline
+
+```bash
+mkdir -p "$HOME/ref/hg38_ensembl" "$HOME/work"
+cd "$HOME/work"
+git clone https://github.com/nik4tux/mod-rna-mutect.git
+```
+
+Set `ref_base` in `rna-mutect-local.env` to the reference directory. An active Conda environment supplies the main tool paths. Set `CONDA_PATH` to the directory containing the `conda` executable so child shells can run `conda run --name vep vep`. The supplied setting is `$HOME/miniconda3/condabin`. For native or optional tools installed outside Conda, use `PATH` or configure their executable paths as shown in `rna-mutect-local.env`.
+
+For optional UMI detection, set `UMI_DETECT` and `UMI_DETECT_ENV` to `detect_umi.py` and `umi-detect-fast.env` in your checkout. For example, a checkout cloned directly into `~/work` uses `~/work/umi-detect/detect_umi.py`. For UMI deduplication, set `UMI_TOOLS` to the installed `umi-tools-rs` executable. [umi-detect](https://github.com/nik4tux/umi-detect) · [umi-tools-rs](https://github.com/vertti/umi-tools-rs)
+
 ## Reference preparation
 
-Use the same reference assembly, contig names, and coordinate system across the FASTA, BAMs, and annotation files. UCSC and Ensembl resources can use different contig names for the same assembly.
+Use GRCh38/hg38 with matching contig names and coordinates across the FASTA, BAMs, and annotations.
 
-Here we use human genome GRCh38/hg38. For this version of the genome, we provide all the necessary links to the data files.
+| Annotation | Used for |
+| --- | --- |
+| UCSC ensGene | Building STAR and HISAT2 indexes. |
+| GENCODE v50 | Building the Stage 4 coding BED and supplying the optional Stage 5 VEP GTF. |
+| GENCODE v43 bundled with Funcotator | Annotating discovery calls for workflows that enable targeted realignment. |
+| Ensembl release 116 cache | Offline Stage 6 annotation and Stage 5 annotation when `VEP_GTF` is empty. |
 
-Prepare the resources for the stages you plan to run. The environment checker and Stage 0 validate optional paths whenever the corresponding variables are set. See the [tumor-only walkthrough](#tumor-only-from-fastq-to-vcf) for the minimal configuration.
+### Download and verify reference files
 
-**Download reference files**
-
-Some reference data is stored in a Google Cloud bucket. You can access it using the Google Cloud SDK; however, you will first need to [create a Google Cloud account](https://docs.cloud.google.com/docs/get-started). A free trial is typically available. Registration may require identity verification and/or a bank card check.
-If you do not have an accessible Google Cloud account, ask someone else who has an active account to download the files listed below and provide them to you.
-
-Replace `project_id` with the identifier of your active personal or corporate Google Cloud project.
-
-See [official documentation here](https://docs.cloud.google.com/sdk/gcloud/reference/auth/login) and third-party step-by-step guide [here](https://gethandback.com/guides/gcloud-auth-login-no-browser/).
+Download the FASTA and ensGene GTF over HTTPS into `ref_base`. Verify the two downloads against the corresponding UCSC manifests.
 
 ```bash
-# add account to gsutil
+(
+    set -eo pipefail
+    cd "$HOME/ref/hg38_ensembl"
+    fasta_url=https://hgdownload.soe.ucsc.edu/goldenpath/hg38/bigZips/latest
+    genes_url=https://hgdownload.soe.ucsc.edu/goldenpath/hg38/bigZips/genes
+
+    wget -c "$fasta_url/hg38.fa.gz"
+    wget -c "$genes_url/hg38.ensGene.gtf.gz"
+    fasta_md5=$(wget -qO- "$fasta_url/md5sum.txt" |
+        awk '$2 == "hg38.fa.gz" {print; found++} END {exit found != 1}')
+    genes_md5=$(wget -qO- "$genes_url/md5sum.txt" |
+        awk '$2 == "hg38.ensGene.gtf.gz" {print; found++} END {exit found != 1}')
+    printf '%s\n' "$fasta_md5" "$genes_md5" | md5sum -c -
+)
+```
+
+The GATK resources below are in Google Cloud Storage. From the same reference directory, initialize and authenticate the Google Cloud CLI. Replace `project_id` with your billing project ID. [Google Cloud CLI authentication](https://docs.cloud.google.com/sdk/gcloud/reference/auth/login)
+
+```bash
+cd "$HOME/ref/hg38_ensembl"
 gcloud init
 gcloud auth login --no-launch-browser
+gsutil -u project_id cp gs://gatk-best-practices/somatic-hg38/af-only-gnomad.hg38.vcf.gz .
+gsutil -u project_id cp gs://gatk-best-practices/somatic-hg38/1000g_pon.hg38.vcf.gz .
 ```
 
-Download the following files.
-* Reference genome fasta
-* Reference gene annotation (GTF)
-
-```bash
-cd ~/ref/hg38_ensembl
-# reference genome
-wget https://hgdownload.cse.ucsc.edu/goldenpath/hg38/bigZips/latest/hg38.fa.gz
-# gtf
-wget https://hgdownload.cse.ucsc.edu/goldenpath/hg38/bigZips/genes/hg38.ensGene.gtf.gz
-```
-
-If downloading via ssl (https) fails due to a certificate error, use the unencrypted version and verify the checksums:
-```text
-796ce881f78fc061bda76140c70b9ec6 hg38.ensGene.gtf.gz
-efb4edf237dd3594e94610ed803c8a44 hg38.fa.gz
-```
-
-```bash
-cd /path/to/reference
-# reference genome
-wget http://hgdownload.cse.ucsc.edu/goldenpath/hg38/bigZips/latest/hg38.fa.gz
-# gtf
-wget http://hgdownload.cse.ucsc.edu/goldenpath/hg38/bigZips/genes/hg38.ensGene.gtf.gz
-```
-
-Use utility gsutil from Google Cloud SDK to download:
-* For optional realignment, somatic data source from gatk's tool `Funcotator`
-* Germline variant source (gnomad) from gatk
-* Panel of normals from GATK (1000 Genomes Project)
+Download the Funcotator bundle if you plan to enable targeted HISAT2 realignment. The bucket uses Requester Pays and requires the billing project specified with `-u`.
 
 ```bash
 gsutil -u project_id cp gs://broad-public-datasets/funcotator/funcotator_dataSources.v1.8.hg38.20230908s.tar.gz .
-
-gsutil -u project_id cp gs://gatk-best-practices/somatic-hg38/af-only-gnomad.hg38.vcf.gz .
-
-gsutil -u project_id cp gs://gatk-best-practices/somatic-hg38/1000g_pon.hg38.vcf.gz .
-
 ```
 
-**Prepare and index files**
+### Prepare and index files
 
 ```bash
 conda activate mutect
@@ -261,7 +249,9 @@ tabix -p vcf 1000g_pon.hg38.vcf.gz
 
 ### Patch the Funcotator data sources for HISAT2 realignment
 
-Use the GRCh38 somatic bundle `funcotator_dataSources.v1.8.hg38.20230908s.tar.gz` downloaded above. The patch removes the affected `GABARAP-204` and `APOL3-215` transcripts from the bundle's GENCODE v43 GTF to work around the 5′ UTR annotation error. The script keeps the original bundle, creates a separate `.PATCHED` copy under `ref_base`, rebuilds the GTF index, and offers to update `FUNCOTATOR_SOURCES` in `rna-mutect.env`. Allow space for the copy under `~/tmp` and for the resulting bundle under `ref_base`. Run this before preparing the dataset with Stage 0. If the bundle is already unpacked, skip `tar`. If the `.PATCHED` directory already exists, check the configured path and reuse it. [GATK issue #6345](https://github.com/broadinstitute/gatk/issues/6345)
+Use the GRCh38 somatic bundle `funcotator_dataSources.v1.8.hg38.20230908s.tar.gz` downloaded above. The patch removes the affected `GABARAP-204` and `APOL3-215` transcripts from the bundle's GENCODE v43 GTF to work around the 5′ UTR annotation error.
+
+The script keeps the original bundle, creates a separate `.PATCHED` copy under `ref_base`, rebuilds the GTF index, and offers to update `FUNCOTATOR_SOURCES` in `rna-mutect.env`. Allow space for the copy under `~/tmp` and for the resulting bundle under `ref_base`. Run this before preparing the dataset with Stage 0. If the bundle is already unpacked, skip `tar`. If the `.PATCHED` directory already exists, check the configured path and reuse it. [GATK issue #6345](https://github.com/broadinstitute/gatk/issues/6345)
 
 ```bash
 conda activate mutect
@@ -342,45 +332,20 @@ Stage 0 builds the STAR index if needed. To align normal DNA FASTQs, build a BWA
 
 ## Configure and run
 
-Set executable paths and the reference base directory in `rna-mutect-local.env`. The main `rna-mutect.env` reads that file from the project directory. When launching from another directory, export `RNA_MUTECT_BASE` with the absolute path to the project. For scripts that accept `--env FILE`, use it to select a different configuration. Export `dir_in` (input FASTQs), `dir_work` (one working root per dataset) and, optionally, `dir_out` (final VCFs). Samples sharing a working root use the same reference, read-length setting, and duplicate-handling configuration.
+Set `dir_in` to the input FASTQ directory, `dir_work` to a working directory for one dataset, and optionally `dir_out` to a directory for published variant calls. Export `RNA_MUTECT_BASE` as the absolute checkout path when launching from another directory. Scripts that accept `--env FILE` can use a different configuration.
 
-The standalone `rna-mutect-check.sh` takes no arguments. The checker and Stage 0 use the same checks for configured data paths, runtime options and software versions. The checker prints the version report and can run before dataset directories are set. Stage 0 also validates representative FASTQs, measures read length, and builds the matching STAR index when needed.
+The environment checker and Stage 0 validate configured paths even when the workflow does not use the corresponding feature. The supplied env sets paths for HISAT2, Funcotator, CDS, the RNA-editing mask, and VEP. Clear the settings for features you have not prepared.
 
-The optional `ensembl_vep` command can invoke a separate Conda environment, for example `conda run --name vep vep`. Stage 0 invokes the configured command with `--help` to check it and record its release in `versions.txt`. Stages 5 and 6 use this command for VEP annotation. [Ensembl VEP options](https://static.ensembl.org/info/docs/tools/vep/script/vep_options.html)
+| Workflow | Configuration |
+| --- | --- |
+| Minimal tumor-only, Stages 0–2 | Set `ref_base` and verify `REFERENCE_FASTA`, `STAR_INDEX_PREFIX`, `PON_VCF`, and `GERMLINE_VCF`. Keep the FASTA index and sequence dictionary and the two VCF indexes beside their inputs. Stage 0 can reuse a matching STAR index, or build one given `REFERENCE_GTF` and a writable index destination. If you use a prebuilt index and have no GTF, leave `REFERENCE_GTF` empty. Keep `UMI_MODE=off` and both HISAT2 switches at `NO`. Set `FUNCOTATOR_SOURCES`, `HISAT2_INDEX`, `CDS_BED`, `RNA_EDITING_BED`, `VEP_GTF`, and `VEP_CACHE_DIR` to `""` in `rna-mutect.env`, and set `ensembl_vep=""` in `rna-mutect-local.env`. |
+| Targeted HISAT2 realignment, Stage 2 or 3 | Enable the corresponding realignment switch and set `HISAT2_INDEX` and `FUNCOTATOR_SOURCES`. |
+| PRE/POST comparison, Stage 4 | Set `CDS_BED`. Set `RNA_EDITING_BED` when using a mask. |
+| SNV annotation, Stage 5 | Configure `ensembl_vep` and set `VEP_GTF` with its index, or set `VEP_CACHE_DIR` and leave `VEP_GTF` empty. |
+| Extended annotation, Stage 6 | Configure `ensembl_vep` and set `VEP_CACHE_DIR` for the matching `VEP_CACHE_VERSION` and `VEP_ASSEMBLY`. |
+| PRE/POST HTML reports | For batch mode, prepare resources for Stages 4–6 and install `matplotlib-base` in the main Conda environment. |
 
-### Tumor-only from FASTQ to VCF
-
-1. In `rna-mutect-local.env`, set `ref_base` to the directory containing your GRCh38 files. Activate the `mutect` Conda environment for the commands below. Set `ensembl_vep=""` for this run.
-2. In `rna-mutect.env`, verify `REFERENCE_FASTA`, `REFERENCE_GTF`, `STAR_INDEX_PREFIX`, `PON_VCF`, and `GERMLINE_VCF`. The default filenames use `hg38.fa`, `hg38.ensGene.gtf`, `1000g_pon.hg38.vcf.gz`, and `af-only-gnomad.hg38.vcf.gz`. Keep `hg38.fa.fai`, `hg38.dict`, and the two VCF `.tbi` indexes alongside the corresponding files. The reference preparation section shows how to create them. `STAR_INDEX_PREFIX` is the path before the read length, such as `$ref_base/STAR_index_`. Stage 0 needs a readable index for the measured length or a readable `REFERENCE_GTF` and write access to the index parent directory so it can build one.
-3. For a first run using MarkDuplicates without realignment, keep `UMI_MODE=off` and both `stage2_hisat2_realign=NO` and `stage3_hisat2_realign=NO`. The default `DEDUP_MODE=auto` then selects MarkDuplicates. Set `FUNCOTATOR_SOURCES`, `HISAT2_INDEX`, `CDS_BED`, `RNA_EDITING_BED`, `VEP_GTF`, and `VEP_CACHE_DIR` to `""` for this run. Supply one pair of gzip-compressed tumor RNA FASTQs with matching read names and order.
-
-Replace the example paths and filenames below with yours. Use a fresh `dir_work` for the dataset. The input directory must already exist. Stages 0–2 can create the working and output directories if the parent path is writable. Leave `dir_out` empty to keep the call files under `dir_work`.
-
-```bash
-(
-    set -eo pipefail
-    cd "$HOME/work/mod-rna-mutect"
-    conda activate mutect
-    export RNA_MUTECT_BASE="$PWD"
-    export dir_in=/data/fastq dir_work=/data/work/tumor-only dir_out=/data/results/tumor-only
-    sample=SAMPLE01
-    r1=sample01_R1.fastq.gz
-    r2=sample01_R2.fastq.gz
-
-    ./rna-mutect-check.sh
-    # Stage 0 runs once per dataset and takes FASTQ names without a sample ID.
-    ./0_prepare_pipeline.sh --env rna-mutect.env "$r1" "$r2"
-    ./1_run_rna_bam.sh --env rna-mutect.env "$sample" "$r1" "$r2"
-    ./2_run_rna_mutect.sh --env rna-mutect.env --filter "$sample"
-
-    calls="${dir_out:-$dir_work}/$sample/stage2"
-    bcftools query -l "$calls/final.vcf.gz"
-    bcftools view -H "$calls/final.vcf.gz" | wc -l
-    bcftools view -H -f PASS "$calls/filtered.vcf.gz" | wc -l
-)
-```
-
-Stage 0 writes `pipeline.env` and `versions.txt` in `dir_work`. Check the Stage 1 BAMs under `dir_work/SAMPLE01/stage1/`. Stage 2 writes `final.vcf.gz`, its `.tbi` index, and its `.stats` file. The `--filter` option also writes `filtered.vcf.gz` and its index and filtering statistics. The last three commands print the VCF sample name, raw record count, and `PASS` record count. A successful run can have zero calls. Repeat Stages 1 and 2 for each additional tumor sample that shares the dataset settings.
+Run `./rna-mutect-check.sh` without arguments to validate configured resources, commands, and tool versions. It can run before dataset directories are set. Stage 0 also verifies representative FASTQs, measures read length, and builds the STAR index when needed. If `ensembl_vep` is set, Stage 0 records its version in `versions.txt`. [Ensembl VEP options](https://static.ensembl.org/info/docs/tools/vep/script/vep_options.html)
 
 ### Stage 0 · Prepare the dataset
 
@@ -408,6 +373,21 @@ Supply the test sample's ID from Stage 1 and a coordinate-sorted, indexed matche
 
 Stage 3 validates the normal BAM and writes the pair's calls to its own `stage3/` directory. It uses the test sample's stage 1 BAMs and the shared `dir_work/pipeline.env`. Stage 3 can run independently of stage 2.
 
+For standalone filtering, use the final Stage 3 VCF and its matching statistics file. The example reads the files under `dir_work`. Use the corresponding directory under `dir_out` if filtering the published copies. Stage 6 matched-normal annotation runs filtering when a complete filtered VCF is unavailable.
+
+```bash
+source "$dir_work/pipeline.env"
+calls="$dir_work/SAMPLE01/stage3"
+
+gatk FilterMutectCalls \
+    -R "$REFERENCE_FASTA" \
+    -V "$calls/final.vcf.gz" \
+    --stats "$calls/final.vcf.gz.stats" \
+    --filtering-stats "$calls/filtered.vcf.gz.filtering_stats.tsv" \
+    --create-output-variant-index true \
+    -O "$calls/filtered.vcf.gz"
+```
+
 #### Prepare a matched-normal DNA BAM
 
 Use `prepare_wes_bam.sh` for paired-end normal DNA FASTQs from WES or WGS. It runs independently of RNA Stages 0–2. Make BWA-MEM2, samtools, and GATK available on `PATH`. Keep the shared reference and working directory in `rna-mutect.env`. Configure normal DNA preparation in `wes.env`, which both tools load from their script directory by default. Use `--wes-env FILE` to select a different DNA config. Build the DNA index once from the same `REFERENCE_FASTA` used for RNA.
@@ -433,10 +413,7 @@ Enable realignment to reproduce the original workflow or to check candidates who
 
 `SAM2FASTQ_check_unbalanced_pairs=YES` checks each selected BAM for reads with missing mates before `SamToFastq`. If any are found, the stage logs the sample and number of affected reads, then uses `LENIENT` for that conversion. Picard omits those reads from the paired FASTQs. With `NO`, `SamToFastq` runs with its default validation and the precheck is skipped.
 
-#### Test results
-
-- Both `YES` and `NO` completed in Stages 2 and 3 on real BAMs in a targeted chr17 test. In a separate Stage 3 comparison on GRCh38 `chr17:7,000,000–9,500,000`, the fork and the original produced identical VCF records for tumor RNA and matched-normal WGS, with 393 records before and 55 after realignment.
-- In a broader chr17 comparison of HCC1395 tumor RNA and HCC1395BL normal WGS, 358,360 bases within SEQC2 high-confidence regions had at least 20× depth in both samples (MAPQ ≥30, base quality ≥20). Both modes recovered the two benchmark SNVs. Using discovery-VCF intervals, realignment reduced `PASS` alleles absent from the benchmark from 82 to 31. Unmatched indels went from 58 to 2, SNVs from 24 to 28, and MNVs from 0 to 1. The evaluated regions contained zero benchmark indels, so indel sensitivity remains unmeasured. The rerun reused the original discovery VCF and no-realignment baseline, and used `LENIENT` for three normal reads without mates. [SEQC2 benchmark](https://pmc.ncbi.nlm.nih.gov/articles/PMC8532138/)
+See [test results and comparison instructions](test/README.md) for the historical upstream comparisons and the chr17 benchmark.
 
 ### Stage 4 · Compare tumor RNA before and after treatment
 
@@ -558,7 +535,9 @@ python3 report_pre_post.py \
     --output-dir pre-post-report
 ```
 
-Use a new output directory whose parent already exists. Open `pre-post-report/index.html` and keep `pre-post-report/png/` alongside it. The cohort panels show absolute and paired changes in coding and nonsynonymous SNV candidate density, shared callable coding territory, detection status counts, and a gene-by-patient heatmap. The per-patient panels show PRE versus POST RNA allele fractions and a matrix and table of selected variants with Stage 6 annotations. Use `--top-genes` and `--max-variants` to change the default display limits of 20 genes and 20 detailed variants per patient. The allele-fraction scatter and detection counts use all Stage 4 candidates. The difference is POST minus PRE. Densities are shown as `NA` when the pair has no shared callable territory.
+Use a new output directory whose parent already exists. Open `pre-post-report/index.html` and keep `pre-post-report/png/` alongside it. The cohort panels show absolute and paired changes in coding and nonsynonymous SNV candidate density, shared callable coding territory, detection status counts, and a gene-by-patient heatmap. The per-patient panels show PRE versus POST RNA allele fractions and a matrix and table of selected variants with Stage 6 annotations. Use `--top-genes` and `--max-variants` to change the default display limits of 20 genes and 20 detailed variants per patient.
+
+The allele-fraction scatter and detection counts use all Stage 4 candidates. The difference is POST minus PRE. Densities are shown as `NA` when the pair has no shared callable territory.
 
 ### Variant outputs
 
