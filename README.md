@@ -449,10 +449,11 @@ Results are under `dir_work/stage4/selected/PATIENT01/` for a single patient or 
 To build the optional mask from a REDIportal export, run from the project directory with the same FASTA and coding BED as Stage 4. The shell wrapper `tools/prepare_rna_editing_bed.sh` accepts the same arguments as the Python module.
 
 ```bash
-python3 -m tools.prepare_rna_editing_bed /path/to/REDIportal_mask_hg38_v3.txt.gz \
-    --reference /path/to/hg38.fa \
-    --cds-bed /path/to/coding_regions.bed \
-    --output /path/to/REDIportal_mask_hg38_v3.cds.bed.gz
+cd ${ref_base}
+python3 -m tools.prepare_rna_editing_bed REDIportal_mask_hg38_v3.txt.gz \
+    --reference hg38.fa \
+    --cds-bed coding_regions.bed \
+    --output REDIportal_mask_hg38_v3.cds.bed.gz
 ```
 
 The converter excludes sites whose reported reference base disagrees with the FASTA and reports how many were excluded. It converts the remaining coding positions to zero-based BED intervals and writes them in FASTA index order. Set `RNA_EDITING_BED` to the resulting file.
