@@ -35,6 +35,8 @@ Stage 5 annotates the paired SNVs with Ensembl VEP and summarizes nonsynonymous 
 
 Stage 6 adds extended VEP cache annotation for tumor-only, matched-normal, and paired PRE/POST results. [Stage 6 details](#stage-6--extended-vep-cache-annotation)
 
+Stage 7 adds CIViC evidence and optional targeted hotspot coverage to paired PRE/POST results. [Stage 7 details](#stage-7--oncology-markers-and-hotspot-coverage)
+
 ## Analysis scenarios
 
 | Scenario | Purpose | Inputs | Stage outputs | Clinical interpretation |
@@ -75,7 +77,7 @@ Replace the example paths and filenames below with yours. Use a fresh `dir_work`
 
 Stage 0 writes `pipeline.env` and `versions.txt` in `dir_work`. Check the Stage 1 BAMs under `dir_work/SAMPLE01/stage1/`. Stage 2 writes `final.vcf.gz`, its `.tbi` index, and its `.stats` file. The `--filter` option also writes `filtered.vcf.gz` and its index and filtering statistics. The last three commands print the VCF sample name, raw record count, and `PASS` record count. A successful run can have zero calls. Repeat Stages 1 and 2 for each additional tumor sample that shares the dataset settings.
 
-For datasets with Stages 0–2 complete, use the [PRE/POST batch script](#run-paired-stages-46-in-batch-and-generate-html-reports) to run Stages 4–6 and create HTML reports.
+For datasets with Stages 0–2 complete, use the [PRE/POST batch script](#run-paired-stages-46-in-batch-and-generate-html-reports) to run Stages 4–6, optionally add Stage 7 with a CIViC export, and create HTML reports.
 
 ## Software tools used
 [STAR](https://github.com/alexdobin/STAR)
@@ -182,7 +184,15 @@ git clone https://github.com/nik4tux/mod-rna-mutect.git
 
 Set `ref_base` in `rna-mutect-local.env` to the reference directory. An active Conda environment supplies the main tool paths. Set `CONDA_PATH` to the directory containing the `conda` executable so child shells can run `conda run --name vep vep`. The supplied setting is `$HOME/miniconda3/condabin`. For native or optional tools installed outside Conda, use `PATH` or configure their executable paths as shown in `rna-mutect-local.env`.
 
-For optional UMI detection, set `UMI_DETECT` and `UMI_DETECT_ENV` to `detect_umi.py` and `umi-detect-fast.env` in your checkout. For example, a checkout cloned directly into `~/work` uses `~/work/umi-detect/detect_umi.py`. For UMI deduplication, set `UMI_TOOLS` to the installed `umi-tools-rs` executable. [umi-detect](https://github.com/nik4tux/umi-detect) · [umi-tools-rs](https://github.com/vertti/umi-tools-rs)
+For optional UMI detection, use the directory that contains both `detect_umi.py` and `umi-detect-fast.env` in your checkout of [umi-detect](https://github.com/nik4tux/umi-detect). A checkout cloned directly into `$HOME/work` typically puts both files in `$HOME/work/umi-detect`. If your setup has an outer directory and a nested checkout, use `$HOME/work/umi-detect/umi-detect` for the directory in this example.
+
+```bash
+umi_detect_dir="$HOME/work/umi-detect"
+UMI_DETECT="$umi_detect_dir/detect_umi.py"
+UMI_DETECT_ENV="$umi_detect_dir/umi-detect-fast.env"
+```
+
+Set these paths in `rna-mutect-local.env`. For UMI deduplication, set `UMI_TOOLS` to the installed [umi-tools-rs](https://github.com/vertti/umi-tools-rs) executable.
 
 ## Reference preparation
 
@@ -231,6 +241,8 @@ Download the Funcotator bundle if you plan to enable targeted HISAT2 realignment
 ```bash
 gsutil -u project_id cp gs://broad-public-datasets/funcotator/funcotator_dataSources.v1.8.hg38.20230908s.tar.gz .
 ```
+
+For optional oncology annotation, see [Prepare the CIViC reference data](#prepare-the-civic-reference-data).
 
 ### Prepare and index files
 
@@ -500,6 +512,55 @@ Stage 6 writes `extended_variants.tsv`, `transcript_annotations.tsv`, and the ra
 
 The report includes cache entries for known variants, ClinVar significance where available, population frequencies, MANE transcript tags, HGVS, protein domains, and SIFT and PolyPhen predictions. These fields summarize available cache annotations. Interpret them in the context of the disease, the specific allele and the strength of the evidence. [Ensembl VEP cache](https://static.ensembl.org/info/docs/tools/vep/script/vep_cache.html)
 
+### Stage 7 · Oncology markers and hotspot coverage
+
+Stage 7 reads the paired Stage 4 and Stage 6 results and looks for exact CIViC allele matches across the entire Stage 6 table. Run it with Python 3, bcftools and, for hotspots, samtools.
+
+#### Prepare the CIViC reference data
+
+Select a dated monthly release on the [CIViC Data Releases page](https://civicdb.org/releases/main). Set `CIVIC_RELEASE` in `rna-mutect-local.env` to that date. The supplied configuration uses `2026-12-01` and sets `CIVIC_DIR` to `$ref_base/civic/$CIVIC_RELEASE`. Clear both variables to disable Stage 7 in batch runs. [CIViC release documentation](https://docs.civicdb.org/en/latest/using/data_releases.html)
+
+From the repository root, run the [download script](tools/get_civic_release.sh) with Python 3 and `wget` available.
+
+```bash
+./tools/get_civic_release.sh
+```
+
+The script downloads Variant Summaries, Molecular Profile Summaries, and Accepted Clinical Evidence Summaries from the same release. It validates the TSV headers and publishes the complete snapshot under `CIVIC_DIR` with these filenames.
+
+```text
+VariantSummaries.tsv
+MolecularProfileSummaries.tsv
+ClinicalEvidenceSummaries.tsv
+```
+
+Running it again verifies the existing snapshot and reuses it. A failed download leaves the destination untouched. The script uses an atomic rename, so `CIVIC_DIR` and `/home/codexuser/tmp` must be on the same filesystem when creating a snapshot.
+
+Use the same uncompressed GRCh38 FASTA and `.fai` index as in the PRE/POST analysis. Stage 7 checks the CIViC alleles against that reference and normalizes them locally. The stage records the release identifier and the SHA-256 of all three TSVs in `run_info.json`. Patient data and queries stay local.
+
+#### Run Stage 7 separately
+
+Stage 7 uses normalized, reference-checked GRCh38 alleles when available. For CIViC entries without an explicit GRCh38 allele, it can use an exact coding HGVS match including the transcript accession and version from VEP. It skips unsupported coordinates, mismatched references, categorical variants without an exact allele, and evidence requiring multi-variant molecular profiles. GRCh37 coordinates are never used as GRCh38 positions. Gene-only overlaps are reported separately. The output includes accepted, unflagged evidence for simple profiles, with disease, evidence type, level, direction, significance, therapies studied, variant origin, and publication identifiers. [CIViC coordinates](https://docs.civicdb.org/en/latest/model/variants/coordinates.html) · [CIViC molecular profiles](https://docs.civicdb.org/en/latest/model/molecular_profiles/overview.html)
+
+For an optional hotspot panel, supply a TSV with columns `label`, `chrom`, `pos`, `ref`, and `alt`. Use the reference's contig names, 1-based GRCh38 VCF coordinates and anchored alleles. Set `--bam-root` to the working directory containing the indexed `SAMPLE/stage1/SAMPLE.presplit.bam` files. Stage 7 checks all panel entries for every pair, even if there is no Stage 6 call. It uses the Stage 4 mapping-quality, base-quality and depth thresholds. Hotspot depth is measured at the normalized anchor. Complex changes are flagged when exact ALT support cannot be counted by pileup. A site with enough coverage and zero observed ALT at the anchor is distinct from a site with low or zero coverage. RNA evidence alone does not establish somatic origin or clinical actionability.
+
+Optionally pass `--diseases FILE` with TSV columns `person_id` and `doid`. Disease matching uses exact Disease Ontology IDs and retains evidence from other diseases with an explicit label. Without this file, the disease comparison is unknown.
+
+```bash
+run=/data/work/pre-post-runs/run.EXAMPLE
+source rna-mutect-local.env
+source "$run/work/pipeline.env"
+
+python3 7_run_onco_markers.py \
+    --stage4-dir "$run/work/stage4/cohort" \
+    --stage6-dir "$run/work/stage6/tumor-paired-pre-post/cohort" \
+    --reference "$REFERENCE_FASTA" \
+    --hotspots hotspots.tsv --bam-root "$run/work" \
+    --output-dir "$run/work/stage7/cohort"
+```
+
+Stage 7 writes `civic_matches.tsv`, `hotspot_coverage.tsv`, `gene_only.tsv`, `stage7_summary.tsv`, and `run_info.json` to a new output directory. Add `--stage7-dir "$run/work/stage7/cohort"` to the [HTML postprocessor](#generate-a-prepost-html-report) and choose a new report output directory. To run Stage 7 with a custom hotspot panel or disease metadata, use the standalone command.
+
 ### Run paired Stages 4–6 in batch and generate HTML reports
 
 Run [`run_pre_post_batch.sh`](run_pre_post_batch.sh) from the `mutect` environment. [Install Matplotlib](#prepare-the-mutect-conda-environment) and configure the Stage 4 coding BED and the Stage 6 VEP cache before the full run.
@@ -512,7 +573,9 @@ conda activate mutect
 ./run_pre_post_batch.sh /data/work/your-dataset pairs.tsv
 ```
 
-Use `--dry-run` to check pair readiness without starting analysis. `--env FILE` selects the pipeline configuration, and `--threads N` sets the VEP worker count.
+Use `--dry-run` to check pair readiness and verify that any requested CIViC export files are present without starting analysis. `--env FILE` selects the pipeline configuration, and `--threads N` sets the VEP worker count.
+
+The default `rna-mutect.env` loads `rna-mutect-local.env`. Set `CIVIC_DIR` there as described in [Prepare the CIViC reference data](#prepare-the-civic-reference-data) to run Stage 7 after Stage 6. Both the cohort report and each patient's report include the Stage 7 results. With `CIVIC_DIR` empty, the batch runs Stages 4–6. If `CIVIC_RELEASE` is empty, the export directory name is recorded as the label.
 
 Each run creates a new directory under `DIR_WORK/pre-post-runs/` with these outputs.
 
@@ -520,6 +583,7 @@ Each run creates a new directory under `DIR_WORK/pre-post-runs/` with these outp
 - `report-by-patient/PERSON_ID/index.html` is the individual report.
 - `pairs.tsv` records the pairs included in the run.
 - `work/stage4/`, `work/stage5/`, and `work/stage6/` contain the stage outputs and logs.
+- `work/stage7/cohort/` contains the marker tables and CIViC release metadata when `CIVIC_DIR` is configured.
 
 Keep each report's `png/` directory beside its HTML file.
 

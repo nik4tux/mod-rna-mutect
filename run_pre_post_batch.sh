@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-src_path=$(realpath ${BASH_SOURCE[0]})
+src_path=$(realpath -- "${BASH_SOURCE[0]}")
 pipeline_dir=$(cd -- "$(dirname -- "${src_path}")" && pwd -P)
 unset src_path
 source "$pipeline_dir/pipeline_common.sh"
@@ -14,6 +14,7 @@ Usage: run_pre_post_batch.sh DIR_WORK PAIRS_TSV [--env FILE] [--threads N] [--dr
 Run paired Stages 4, 5 and 6 for patients with usable Stage 1 and 2 inputs.
 PAIRS_TSV must have columns sample_id, person_id, status (PRE or POST).
 --threads sets the VEP worker count. --dry-run lists eligible and skipped pairs.
+Set CIVIC_DIR and CIVIC_RELEASE in rna-mutect-local.env to add Stage 7.
 Run from the mutect Conda environment with Matplotlib installed.
 Each run writes cohort and patient HTML reports under DIR_WORK/pre-post-runs/.
 USAGE
@@ -58,6 +59,18 @@ export RNA_MUTECT_BASE="${RNA_MUTECT_BASE:-$pipeline_dir}"
 export dir_work="$project_dir"
 load_pipeline_env "$env_file" --env
 dir_work="$project_dir"
+
+civic_dir=${CIVIC_DIR:-}
+if [[ -n "$civic_dir" ]]; then
+    [[ -d "$civic_dir" ]] || cli_error 'CIViC export directory does not exist: %q' "$civic_dir"
+    civic_dir=$(realpath -e -- "$civic_dir")
+    for civic_file in VariantSummaries.tsv MolecularProfileSummaries.tsv ClinicalEvidenceSummaries.tsv; do
+        require_cli_input_file CIVIC_DIR "$civic_dir/$civic_file"
+    done
+elif [[ -n "${CIVIC_RELEASE:-}" ]]; then
+    fail 'CIVIC_RELEASE requires CIVIC_DIR'
+fi
+
 load_dataset_settings
 require_tools python3 samtools bcftools
 
@@ -184,6 +197,16 @@ report_args=(
     --stage5-dir "$work_dir/stage5/cohort"
     --stage6-dir "$work_dir/stage6/tumor-paired-pre-post/cohort"
 )
+if [[ -n "$civic_dir" ]]; then
+    stage7_dir="$work_dir/stage7/cohort"
+    CIVIC_DIR="$civic_dir" CIVIC_RELEASE="${CIVIC_RELEASE:-}" python3 "$pipeline_dir/7_run_onco_markers.py" \
+        --stage4-dir "$work_dir/stage4/cohort" \
+        --stage6-dir "$work_dir/stage6/tumor-paired-pre-post/cohort" \
+        --reference "$reference" \
+        --output-dir "$stage7_dir"
+    report_args+=(--stage7-dir "$stage7_dir")
+fi
+
 python3 "$pipeline_dir/report_pre_post.py" "${report_args[@]}" --output-dir "$run_dir/report"
 for person in "${people[@]}"; do
     python3 "$pipeline_dir/report_pre_post.py" "${report_args[@]}" \

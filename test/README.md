@@ -6,6 +6,17 @@
 
 Recorded test versions include STAR 2.7.11b, GATK 4.6.2.0, samtools 1.24, HISAT2 2.2.3, and Ensembl VEP 116.3. The fork has also been exercised on synthetic inputs.
 
+## Run the synthetic regressions
+
+From the repository root, activate the project's Conda environment. The suite uses Python 3.11 or newer, samtools, and bcftools. It supplies test doubles for BWA, GATK, HISAT2, and VEP.
+
+```bash
+conda activate mutect2
+python3 test/test_regressions.py
+```
+
+The suite creates synthetic reference, BAM, VCF, and FASTQ inputs in temporary directories under `/home/codexuser/tmp`. It checks multiallelic filtering in Stages 4 and 6, deletion anchors in Stages 2 and 3, the Stage 3 fallback when normal reads do not overlap the candidates, and WES BAM preservation after a mistyped FASTQ or a failed MarkDuplicates invocation.
+
 ## Historical upstream comparisons
 
 Targeted comparisons on real data reported matching initial and final VCF records for tumor-only RNA-seq and for tumor RNA with matched-normal WES or WGS.

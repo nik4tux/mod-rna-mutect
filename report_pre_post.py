@@ -390,7 +390,93 @@ def detail_table(person, data, annotations, transcripts):
                   "gnomAD exomes AF", "gnomAD genomes AF"), rows)
 
 
-def create_report(args, patients, annotations, transcripts, plt):
+def read_stage7(directory, patients):
+    pairs = {person: {"PRE": data.pre, "POST": data.post} for person, data in patients.items()}
+    summary = cohort_rows(
+        directory / "stage7_summary.tsv",
+        ("person_id", "pre_sample", "post_sample", "civic_release", "civic_matches", "hotspots"),
+        pairs,
+    )
+    matches = (*EVIDENCE_FIELDS[:4], "gene", "civic_variant", "match_method", "matched_hgvsc", "pre_pass", "post_pass", "status", "pre_dp", "pre_alt", "pre_af",
+               "post_dp", "post_alt", "post_af", "disease", "disease_match", "evidence_type",
+               "evidence_level", "evidence_direction", "significance", "therapies", "variant_origin",
+               "citation", "citation_id", "source_type", "evidence_id")
+    hotspots = ("label", *EVIDENCE_FIELDS[:4], "pre_pass", "post_pass", "min_depth", "pre_status",
+                "post_status", "pre_dp", "pre_alt", "pre_af", "post_dp", "post_alt", "post_af")
+    sections = {person: [summary[person], [], [], []] for person in patients}
+    for index, (name, fields) in enumerate((
+        ("civic_matches.tsv", matches),
+        ("hotspot_coverage.tsv", hotspots),
+        ("gene_only.tsv", ("gene", "candidates_without_allele_match")),
+    ), 1):
+        for row in tsv_rows(directory / name, ("person_id", "pre_sample", "post_sample", *fields)):
+            person = row["person_id"]
+            if person not in patients:
+                continue
+            if (row["pre_sample"], row["post_sample"]) != (patients[person].pre, patients[person].post):
+                raise ValueError(f"Inconsistent Stage 7 samples for {person} in {name}")
+            sections[person][index].append(row)
+    for person, (meta, matches, hotspots, _) in sections.items():
+        if (len({locus(r) for r in matches}), len(hotspots)) != (int(meta["civic_matches"]), int(meta["hotspots"])):
+            raise ValueError(f"Inconsistent Stage 7 result counts for {person}")
+    return sections
+
+
+def stage7_section(section):
+    info, matches, hotspots, genes = section
+
+    def support(row, phase):
+        return f"{row[f'{phase}_alt']}/{row[f'{phase}_dp']} ({row[f'{phase}_af']})"
+
+    parts = ["<h3>Stage 7 · Oncology markers</h3>",
+             f"<p>CIViC release {escape(info['civic_release'])}. "
+             "RNA evidence and curated associations are provided for research review.</p>"]
+    if matches:
+        parts.append(table(
+            ("Allele", "CIViC marker", "Match", "PRE ALT/DP (AF)", "POST ALT/DP (AF)",
+             "PRE / POST PASS", "Stage 4 status", "Disease", "Disease match", "Type", "Level", "Direction",
+             "Significance", "Therapies studied", "Evidence origin", "Citation", "CIViC evidence ID"),
+            ((" ".join(locus(r)), f"{r['gene']} {r['civic_variant']}",
+              r["matched_hgvsc"] or r["match_method"], support(r, "pre"), support(r, "post"),
+              f"{r['pre_pass']} / {r['post_pass']}", r["status"], r["disease"] or "–",
+              r["disease_match"], r["evidence_type"], r["evidence_level"], r["evidence_direction"],
+              r["significance"], r["therapies"], r["variant_origin"],
+              " ".join(filter(None, (r["citation"], r["source_type"], r["citation_id"]))),
+              r["evidence_id"])
+             for r in matches),
+        ))
+        links = {}
+        for row in matches:
+            eid, pmid = row["evidence_id"], row["citation_id"]
+            if eid.isascii() and eid.isdecimal() and eid not in links:
+                source = f"<a href='https://civicdb.org/links/evidence_items/{eid}'>CIViC EID {eid}</a>"
+                if row["source_type"] == "PubMed" and pmid.isascii() and pmid.isdecimal():
+                    source += f" · <a href='https://pubmed.ncbi.nlm.nih.gov/{pmid}/'>PubMed {pmid}</a>"
+                links[eid] = f"<li>{source}</li>"
+        if links:
+            parts.append("<details><summary>Evidence sources</summary><ul>" +
+                         "".join(links.values()) + "</ul></details>")
+    else:
+        parts.append("<p>No exact CIViC allele matches in the Stage 6 candidates.</p>")
+    if hotspots:
+        parts.extend(("<h4>Targeted hotspot coverage</h4>",
+                      "<p>Depth and ALT support are measured at the normalized anchor. "
+                      "NA in PASS means the allele was absent from the Stage 6 candidate table.</p>", table(
+            ("Hotspot", "Allele", "Minimum depth", "PRE ALT/DP (AF)", "PRE coverage",
+             "POST ALT/DP (AF)", "POST coverage", "PRE / POST PASS"),
+            ((r["label"], " ".join(locus(r)), r["min_depth"], support(r, "pre"), r["pre_status"],
+              support(r, "post"), r["post_status"], f"{r['pre_pass']} / {r['post_pass']}")
+             for r in hotspots),
+        )))
+    if genes:
+        parts.extend(("<details><summary>CIViC gene overlap without an exact allele match</summary>",
+                      table(("Gene", "Candidate count"),
+                            ((r["gene"], r["candidates_without_allele_match"]) for r in genes)),
+                      "</details>"))
+    return "".join(parts)
+
+
+def create_report(args, patients, annotations, transcripts, plt, stage7=None):
     parts = ["<!doctype html><html lang='en'><head><meta charset='utf-8'>"
              "<meta name='viewport' content='width=device-width, initial-scale=1'>"
              "<title>Tumor RNA-seq PRE/POST report</title><style>"
@@ -434,6 +520,8 @@ def create_report(args, patients, annotations, transcripts, plt):
                      "and larger absolute RNA allele-fraction changes. Transcript labels favor MANE Select "
                      "and then canonical annotations where available.</p>")
         parts.append(detail_table(person, data, annotations, transcripts))
+        if stage7 is not None:
+            parts.append(stage7_section(stage7[person]))
         genes_sorted = sorted(data.genes.values(), key=lambda row: (
             -(int(row[GENE_FIELDS[2]]) + int(row[GENE_FIELDS[3]]) - 2 * int(row[GENE_FIELDS[4]])),
             row["gene_id"]))
@@ -448,6 +536,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("pairs", "stage4-dir", "stage5-dir", "stage6-dir", "output-dir"):
         parser.add_argument(f"--{option}", type=Path, required=True)
+    parser.add_argument("--stage7-dir", type=Path, help="Optional Stage 7 results directory")
     parser.add_argument("--person-id", default="", help="Report a single patient from the pair list")
     parser.add_argument("--top-genes", type=int, default=20, help="Maximum genes on cohort heatmaps")
     parser.add_argument("--max-variants", type=int, default=20, help="Maximum detailed variants per patient")
@@ -463,9 +552,10 @@ def main():
     try:
         patients = read_patients(args)
         annotations, transcripts = read_annotations(args.stage6_dir, patients)
+        stage7 = read_stage7(args.stage7_dir, patients) if args.stage7_dir else None
         args.output_dir.mkdir()
         try:
-            create_report(args, patients, annotations, transcripts, plt)
+            create_report(args, patients, annotations, transcripts, plt, stage7)
         except BaseException:
             shutil.rmtree(args.output_dir)
             raise
